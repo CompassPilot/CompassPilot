@@ -41,7 +41,7 @@ class SettingsView:
       self._compact(state)
 
   def _large(self, state: SettingsState):
-    draw_settings_header(self.fonts, state.sidebar_expanded, "StarPilot", back=True)
+    draw_settings_header(self.fonts, state.sidebar_expanded, "CompassPilot", back=True)
     icons = []
     tiles = tile_rects(state)
     if self._cached_tiles:

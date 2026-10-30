@@ -1847,6 +1847,9 @@ class Car(VehicleKeepalive):
             limited.longActive = False
             limited.cruiseControl.cancel = CS.cruiseState.enabled
           CC = limited.as_reader()
+      if self.CP.brand == "rivian":
+        from openpilot.starpilot.car.rivian.controller_caller import update as update_rivian_controller
+        update_rivian_controller(self, CS, CC, now_nanos)
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)
       stock_slc = getattr(self, 'stock_slc', None)
       if stock_slc is not None:

@@ -89,6 +89,7 @@ class HomeState:
   drive_label: str = "State unavailable"
   drive_menu_available: bool = False
   journal_open: bool = False
+  brand: str = "CompassPilot"
 
 
 @dataclass(frozen=True)

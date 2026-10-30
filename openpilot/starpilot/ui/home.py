@@ -140,7 +140,10 @@ class HomeView:
 
   def _compact(self, state: HomeState):
     white = rl.Color(255, 255, 255, 229)
-    self._text("StarPilot", FontRole.BRAND, 64, 6, 8, white)
+    brand_size = 64
+    while brand_size > 36 and self._measure(state.brand, FontRole.BRAND, brand_size).width > 520:
+      brand_size -= 2
+    self._text(state.brand, FontRole.BRAND, brand_size, 6, 8, white)
     branch_label = "Stable" if state.branch in ("StarPilot", "stable") else state.branch
     version_branch = f"{state.version}  {branch_label}".strip()
     date_width = self._measure(state.commit_date, FontRole.ROMAN, 30).width if state.commit_date else 0

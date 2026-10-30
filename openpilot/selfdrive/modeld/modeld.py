@@ -425,6 +425,8 @@ def main(demo=False):
   subaru_smoothing = read_frozen(CP, params)
   kona_tau = kona_smoothing(CP)
   bolt_tau = bolt_smoothing(CP)
+  from openpilot.starpilot.car.rivian.smoothing import maximum as rivian_smooth_maximum, seconds as rivian_smooth_seconds
+  rivian_smoothing = rivian_smooth_maximum(CP)
 
   st = time.monotonic()
   cloudlog.warning("loading model")
@@ -624,7 +626,7 @@ def main(demo=False):
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
-    subaru_tau = subaru_smooth_seconds(v_ego, subaru_smoothing)
+    subaru_tau = max(subaru_smooth_seconds(v_ego, subaru_smoothing), rivian_smooth_seconds(v_ego, rivian_smoothing))
     volkswagen_tau = volkswagen_smoothing(CP, receipt_owner.load)
     steering_smoothing = subaru_tau + volkswagen_tau + kona_tau + bolt_tau
     lat_delay = sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS + steering_smoothing

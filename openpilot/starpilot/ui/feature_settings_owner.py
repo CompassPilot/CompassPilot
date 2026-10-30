@@ -89,6 +89,7 @@ from openpilot.starpilot.ui.tesla_rows import TeslaVehicleRows, TeslaWheelRows, 
 from openpilot.starpilot.ui.ford_bluepilot_feature import FordBluePilotFeature, KEYS as FORD_BLUEPILOT_KEYS
 from openpilot.starpilot.ui.ford_cluster_feature import FordClusterFeature
 from openpilot.starpilot.ui.ford_rear_fog_feature import FordRearFogFeature
+from openpilot.starpilot.ui.rivian_feature import RivianFeature, KEYS as RIVIAN_KEYS
 from openpilot.starpilot.ui.preap_radar_feature import PreAPRadarFeature, KEYS as PREAP_RADAR_KEYS, capability as preap_radar_capability
 from openpilot.starpilot.ui.gm_tune_feature import GmTuneFeature, GmTruckFeature, GmEvPresetFeature
 from openpilot.starpilot.car.gm.tune_preferences import KEY as GM_TUNE_KEY
@@ -166,6 +167,7 @@ class FeatureSettingsOwner:
     self.long_profiles = LongProfileFeature(self)
     self.tesla_screen = TeslaVehicleRows(self)
     self.tesla_coop = TeslaCoopFeature(self)
+    self.rivian = RivianFeature(self)
     from openpilot.starpilot.ui.gm_cancel_remap_feature import GmCancelRemapFeature
     self.gm_cancel_remap = GmCancelRemapFeature(self)
 
@@ -961,6 +963,7 @@ class FeatureSettingsOwner:
           subaru_software_cruise.capability(self) is not None or
           self._gm_stop_capability("VoltSNG") is not None or
           self._gm_stop_capability("GMAutoHold") is not None or self.tesla_screen.capability() is not None or self.tesla_coop.capability() is not None or
+          self.rivian.capability() is not None or
           self.gm_tune.capability() is not None or self.gm_truck.capability() is not None or
           self.gm_ev_preset.capability() is not None or self.volt_radar.capability() is not None or
           self.panda_wake.capability() is not None or FordRearFogFeature(self).capability() is not None or
@@ -1453,6 +1456,8 @@ class FeatureSettingsOwner:
       return self.tesla_coop.apply(request)
     if key in TESLA_SCREEN_KEYS:
       return self.tesla_screen.apply(request)
+    if key in RIVIAN_KEYS:
+      return self.rivian.apply(request)
     if key == GM_TUNE_KEY:
       return self.gm_tune.apply(request)
     if key in PANDA_WAKE_KEYS:
