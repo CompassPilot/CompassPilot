@@ -1856,6 +1856,9 @@ class Car(VehicleKeepalive):
       if (getattr(self, 'vw_lead_radar', None) is not None and
           self.CI.CC.frame % self.CI.CC.CCP.ACC_HUD_STEP == 0):
         self.CI.CC.hud_lead_distance_m = self._vw_lead_distance(CC, now_nanos)
+      if self.CP.brand == "rivian":
+        from openpilot.starpilot.car.rivian.controller_caller import update as update_rivian_controller
+        update_rivian_controller(self, CS, CC, now_nanos)
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)
       stock_slc = getattr(self, 'stock_slc', None)
       if stock_slc is not None:

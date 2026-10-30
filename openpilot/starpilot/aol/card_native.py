@@ -40,7 +40,8 @@ def aol_configuration(card):
     preap = qualified_tesla_preap(cp, marked_only=True)
     volkswagen = qualified_volkswagen_aol(cp, marked_only=True)
     nissan = qualified_nissan_aol(cp, marked_only=True)
-    rivian = qualified_rivian_aol(cp, marked_only=True)
+    from opendbc.car.rivian.harness_aol import qualified as qualified_rivian_harness_aol
+    rivian = qualified_rivian_aol(cp, marked_only=True) or qualified_rivian_harness_aol(cp, marked_only=True)
     volvo = qualified_volvo_aol(cp, marked_only=True)
     owners = (angle, ford, honda, mazda, preap, volkswagen, rivian)
     handlers = native_handlers(card, volvo_aol=volvo, rivian_aol=rivian, volkswagen_aol=volkswagen,

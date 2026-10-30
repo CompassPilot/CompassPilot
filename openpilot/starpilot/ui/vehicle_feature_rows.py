@@ -109,6 +109,7 @@ def vehicle_rows(self, *, parked, configurable, system_long) -> list[FeatureRow]
       ))
   rows.extend(self.tesla_screen.rows(parked))
   rows.extend(self.tesla_coop.rows(parked))
+  rows.extend(self.rivian.rows(parked))
   rows.extend(self.gm_cancel_remap.rows(parked))
 
   rows.extend(self.preap_radar.page_rows(FeaturePage.VEHICLE))

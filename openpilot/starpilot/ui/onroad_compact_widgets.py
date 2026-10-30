@@ -141,6 +141,8 @@ class CompactHudRenderer:
 
   def render_steering_wheel(self, state: OnroadState) -> None:
     color = self._feedback.wheel_color(state)
+    if state.rivian_wheel_tint is not None:
+      color = state.rivian_wheel_tint
     steer_warning = compact_wheel_warning(state)
     if steer_warning:
       color = (255, 115, 0)

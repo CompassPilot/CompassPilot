@@ -21,6 +21,16 @@ def read_display_version(root: str) -> str:
     if len(versions) == 1:
       return versions[0][1]
   return ""
+BRAND_NAME = "CompassPilot"
+HOME_SCREEN_NAME_MAX_LENGTH = 12
+
+
+def home_screen_name(value: str | bytes | None) -> str:
+  """The saved home screen title, limited to the brand atlas' printable ASCII glyphs."""
+  if isinstance(value, bytes):
+    value = value.decode("utf-8", errors="ignore")
+  name = "".join(char for char in str(value or "") if 32 <= ord(char) < 127).strip()[:HOME_SCREEN_NAME_MAX_LENGTH]
+  return name or BRAND_NAME
 
 
 def home_description(updater_description: str) -> str:

@@ -1,4 +1,6 @@
 [
+  "AOLBrakeBehavior",
+  "AOLStartupBehavior",
   "AccEngageVolume",
   "AggressiveCoolingEnabled",
   "AggressiveFollow",
@@ -98,6 +100,10 @@
   "RemoteStartBootsComma",
   "RetainCameraSaturation",
   "ReverseCruise",
+  "RivianAngleControl",
+  "RivianAngleMinimumSpeed",
+  "RivianAngleSpeedControl",
+  "RivianWakeBootsComma",
   "SLCAdvanceHigherSeconds",
   "SLCAdvanceLowerSeconds",
   "SLCConfirmation",
