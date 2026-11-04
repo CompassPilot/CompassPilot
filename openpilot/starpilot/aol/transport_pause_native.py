@@ -31,10 +31,13 @@ def configured_transport_native(sm, cp, session, now_ns, native, *, require_long
     pandas = sm['pandaStates']
     if not cp.safetyConfigs or len(pandas) != len(cp.safetyConfigs):
       return None
+    from openpilot.starpilot.aol.transport_pause import _rivian_host_long_withdrawn_ahead_of_native
+    long_withdrawn = _rivian_host_long_withdrawn_ahead_of_native(sm, cp, session, native, stamp) if coherent else False
     return native if all(int(p.safetyModel.raw) == int(c.safetyModel.raw) and p.safetyParam == c.safetyParam and
       p.alternativeExperience == cp.alternativeExperience and not p.safetyRxChecksInvalid and
       not p.heartbeatLost and not blocking_fault_list(p.faults, cp) and
-      (not require_longitudinal or not native.requestedLongitudinal or str(c.safetyModel) in ('silent', 'noOutput') or p.controlsAllowed)
+      (not require_longitudinal or not native.requestedLongitudinal or str(c.safetyModel) in ('silent', 'noOutput') or
+       p.controlsAllowed or long_withdrawn)
       for p, c in zip(pandas, cp.safetyConfigs, strict=True)) else None
   except (AttributeError, KeyError, IndexError, TypeError, ValueError):
     return None
