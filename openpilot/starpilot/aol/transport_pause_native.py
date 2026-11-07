@@ -5,7 +5,7 @@ from openpilot.starpilot.aol.transport_pause_conditions import forward_gear_allo
 
 
 def configured_transport_native(sm, cp, session, now_ns, native, *, require_longitudinal, allow_restricted_lateral, native_provider,
-                                inventory_matches_cp):
+                                inventory_matches_cp, cs=None):
   try:
     validated_here = native is None
     native = native or native_provider(sm, cp, now_ns=now_ns, axis_session_id=session)
@@ -32,7 +32,7 @@ def configured_transport_native(sm, cp, session, now_ns, native, *, require_long
     if not cp.safetyConfigs or len(pandas) != len(cp.safetyConfigs):
       return None
     from openpilot.starpilot.aol.transport_pause import _rivian_host_long_withdrawn_ahead_of_native
-    long_withdrawn = _rivian_host_long_withdrawn_ahead_of_native(sm, cp, session, native, stamp) if coherent else False
+    long_withdrawn = _rivian_host_long_withdrawn_ahead_of_native(sm, cp, session, native, stamp, cs) if coherent else False
     return native if all(int(p.safetyModel.raw) == int(c.safetyModel.raw) and p.safetyParam == c.safetyParam and
       p.alternativeExperience == cp.alternativeExperience and not p.safetyRxChecksInvalid and
       not p.heartbeatLost and not blocking_fault_list(p.faults, cp) and

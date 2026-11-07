@@ -17,26 +17,32 @@ from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, SAFETY_MAX_AGE_NS, 
 from openpilot.starpilot.aol.wire import SafetyState, decode_intent as decode_intent
 
 
-def _configured_transport_native(sm, cp, session, now_ns, native=None, *, require_longitudinal=True, allow_restricted_lateral=False):
+def _configured_transport_native(sm, cp, session, now_ns, native=None, *, require_longitudinal=True, allow_restricted_lateral=False,
+                                 cs=None):
   return configured_transport_native(sm, cp, session, now_ns, native, require_longitudinal=require_longitudinal,
                                      allow_restricted_lateral=allow_restricted_lateral, native_provider=current_native,
-                                     inventory_matches_cp=native_inventory_matches_cp)
+                                     inventory_matches_cp=native_inventory_matches_cp, cs=cs)
 
 
 
-def _rivian_host_long_withdrawn_ahead_of_native(sm, cp, session, native, panda_states_ns):
+def _rivian_host_long_withdrawn_ahead_of_native(sm, cp, session, native, panda_states_ns, cs=None):
   """pandad publishes aolSafetyWire and the PandaStates it was read from 0.4 ms
   apart; Card can receive the newer PandaStates (controls_allowed=False after ACC
   ends) one tick before that safety wire. The older wire still reports the LONG
   axis requested, so the latest-PandaStates LONG veto cleared the AOL latch
   (route 80fbf9331d 895/1634 s). Waive only that LONG controls veto, only when the
-  host axis has itself already withdrawn LONG; every other check stays."""
+  host axis has itself already withdrawn LONG, or when this carState shows the
+  physical LONG end the panda just acted on (brake, or ACC already off) before the
+  host axis follows (route f81ed036ac and 2026-11-05 brake drops); every other
+  check stays."""
   try:
     from openpilot.starpilot.car.rivian.aol import marked
     if cp.brand != 'rivian' or not marked(cp) or not sm.seen['aolAxisState']:
       return False
     axis = sm['aolAxisState']
-    return bool(str(axis.sessionId) == session and not axis.desiredLongitudinal and not axis.longitudinalActive and
+    physical_long_end = bool(cs is not None and (cs.brakePressed or not cs.cruiseState.enabled))
+    return bool(str(axis.sessionId) == session and
+                (physical_long_end or not axis.desiredLongitudinal and not axis.longitudinalActive) and
                 0 < int(native.sourcePandaStatesMonoTime) < panda_states_ns)
   except (AttributeError, KeyError, IndexError, TypeError, ValueError):
     return False
@@ -47,7 +53,7 @@ def _healthy_transport_native(sm, cp, cs, session, now_ns, native=None, *, requi
     if not cs.canValid or cs.canTimeout or cs.steerFaultTemporary or cs.steerFaultPermanent:
       return None
     return _configured_transport_native(sm, cp, session, now_ns, native,
-      require_longitudinal=require_longitudinal)
+      require_longitudinal=require_longitudinal, cs=cs)
   except (AttributeError, KeyError, IndexError, TypeError, ValueError):
     return None
 
