@@ -9,6 +9,7 @@ from opendbc.car.tesla.speed_sync import selected as tesla_set_speed_selected
 from openpilot.starpilot.car.tesla import set_speed as tesla_set_speed
 from openpilot.cereal import messaging
 from openpilot.cereal.services import SERVICE_LIST
+from openpilot.starpilot.car.rivian import slc_owner as rivian_slc_owner
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled, slc_runtime_settings, vision_control_enabled
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.speed_limits import history
@@ -125,7 +126,7 @@ class SavedSlcLifecycle:
       self.params.put("SLCQualifiedHistory", json.loads(history.encode(accepted, time.time_ns())) if accepted is not None else {})
     if output.command is not None and self.command_sock is not None:
       self.command_sock.send(output.command.to_bytes())
-    return output
+    return rivian_slc_owner.without_ceiling(self.cp, output)
 
 
 def receive_slc_events(sock):
