@@ -6,8 +6,8 @@ import pytest
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.structs import car
 from opendbc.car.rivian.values import CAR
-from openpilot.starpilot.car.rivian.lateral import (REAR_AXLE_OFFTRACKING_FOLLOW_FRAC, RivianLateral,
-                                                    compensate_rear_axle_offtracking)
+from openpilot.starpilot.car.rivian.lateral import (REFERENCE_WHEELBASE, RivianLateral, compensate_rear_axle_offtracking,
+                                                    offtracking_length)
 
 LateralControlMode = car.CarControl.Actuators.LateralControlMode
 
@@ -27,21 +27,25 @@ def _output(mode):
 
 def test_rear_axle_offtracking_leaves_straight_and_highway_alone():
   assert compensate_rear_axle_offtracking(0.0, 3.45) == 0.0
-  L_eff = 3.45 * REAR_AXLE_OFFTRACKING_FOLLOW_FRAC
+  # A 100 m highway curve changes by under 0.03%.
   highway = compensate_rear_axle_offtracking(0.01, 3.45)
-  assert highway == pytest.approx(0.01 / math.sqrt(1.0 + (0.01 * L_eff) ** 2))
-  assert abs(highway - 0.01) < 6e-4
+  assert abs(highway - 0.01) / 0.01 < 3e-4
 
 
-def test_rear_axle_offtracking_uses_configured_follow_point():
-  kappa = 0.1
+def test_r1t_rear_axle_tracks_like_a_reference_car():
+  # Route 55-5d intersection turns: the R1T's rear axle must sit where a 2.8 m car's would.
   wheelbase = 3.45
-  L_eff = wheelbase * REAR_AXLE_OFFTRACKING_FOLLOW_FRAC
-  got = compensate_rear_axle_offtracking(kappa, wheelbase)
-  assert got == pytest.approx(kappa / math.sqrt(1.0 + (kappa * L_eff) ** 2))
-  assert got == pytest.approx(1.0 / math.sqrt((1.0 / kappa) ** 2 + L_eff ** 2))
-  full = compensate_rear_axle_offtracking(kappa, wheelbase, follow_frac=1.0)
-  assert abs(got) > abs(full)
+  assert offtracking_length(wheelbase) == pytest.approx(math.sqrt(wheelbase ** 2 - REFERENCE_WHEELBASE ** 2))
+  for radius in (6.0, 8.0, 12.0, 20.0):
+    widened = 1.0 / compensate_rear_axle_offtracking(1.0 / radius, wheelbase)
+    assert math.sqrt(widened ** 2 - wheelbase ** 2) == pytest.approx(math.sqrt(radius ** 2 - REFERENCE_WHEELBASE ** 2))
+  # An 8 m turn widens about 3%, which moves the rear axle about 0.25 m off the inside.
+  assert 1.0 / compensate_rear_axle_offtracking(1.0 / 8.0, wheelbase) == pytest.approx(math.sqrt(64.0 + 3.45 ** 2 - 2.8 ** 2))
+
+
+def test_rear_axle_offtracking_needs_a_longer_wheelbase_than_the_reference():
+  assert offtracking_length(REFERENCE_WHEELBASE) == 0.0
+  assert compensate_rear_axle_offtracking(0.1, 2.7) == 0.1
 
 
 def test_rear_axle_offtracking_never_tightens_and_keeps_sign():

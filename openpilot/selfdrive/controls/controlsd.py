@@ -647,7 +647,11 @@ class Controls:
       new_desired_curvature = rivian_lateral.desired_curvature(new_desired_curvature, CC.latActive)
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, previous_curvature, new_desired_curvature, lp.roll)
     if self.last_lane_centering_result is not None and self.last_lane_centering_result.correction != 0.0:
-      baseline_curvature, _ = clip_curvature(CS.vEgo, previous_curvature, limit_rate(CS.vEgo, previous_curvature, lane_base_curvature, factor), lp.roll)
+      baseline_curvature = limit_rate(CS.vEgo, previous_curvature, lane_base_curvature, factor)
+      if rivian_lateral is not None:
+        # The R1T widening belongs to the command without lane centering, not to its correction.
+        baseline_curvature = rivian_lateral.desired_curvature(baseline_curvature, CC.latActive)
+      baseline_curvature, _ = clip_curvature(CS.vEgo, previous_curvature, baseline_curvature, lp.roll)
       guarded = self.lane_centering_controller.guard_applied(model_v2, baseline_curvature, self.desired_curvature, self.curvature, CS.vEgo, lane_delay)
       if guarded != self.desired_curvature:
         self.desired_curvature = guarded

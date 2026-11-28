@@ -4,7 +4,8 @@ The Extreme harness drives a hybrid EPS: the car controller selects torque or
 angle each frame and reports the active channel in carOutput. While angle is
 active the torque controller must not wind up, the angle controller owns the
 published lateral state, and safety limiting is judged on angle. The R1T's
-long wheelbase also needs its front path widened so the bed tracks the model.
+long wheelbase also needs its front path widened so its rear axle tracks the
+model's line like a typical car's does.
 """
 import numpy as np
 
@@ -13,14 +14,21 @@ from opendbc.car.rivian.values import CAR, RivianFlags
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, STEER_ANGLE_SATURATION_THRESHOLD
 
 LateralControlMode = car.CarControl.Actuators.LateralControlMode
-REAR_AXLE_OFFTRACKING_FOLLOW_FRAC = 0.30
+# The driving model has no vehicle-size input; it plans the line a typical
+# fleet car drives, whose rear axle offtracks for a ~2.8 m wheelbase.
+REFERENCE_WHEELBASE = 2.8
+
+
+def offtracking_length(wheelbase: float, reference_wheelbase: float = REFERENCE_WHEELBASE) -> float:
+  return float(np.sqrt(max(wheelbase * wheelbase - reference_wheelbase * reference_wheelbase, 0.0)))
 
 
 def compensate_rear_axle_offtracking(curvature: float, wheelbase: float,
-                                     follow_frac: float = REAR_AXLE_OFFTRACKING_FOLLOW_FRAC) -> float:
-  # Command front-axle curvature so a point follow_frac*L behind the front tracks the path.
-  # R_front = sqrt(R^2 + L_eff^2) => k' = k / sqrt(1 + (k L_eff)^2).
-  L_eff = wheelbase * follow_frac
+                                     reference_wheelbase: float = REFERENCE_WHEELBASE) -> float:
+  # Widen the front path so the rear axle tracks where a reference-wheelbase car's
+  # rear axle would on the model's path: sqrt(R'^2 - L^2) = sqrt(R^2 - Lr^2)
+  # => R' = sqrt(R^2 + L_eff^2), L_eff^2 = L^2 - Lr^2 => k' = k / sqrt(1 + (k L_eff)^2).
+  L_eff = offtracking_length(wheelbase, reference_wheelbase)
   if L_eff <= 0.0:
     return float(curvature)
   kl = curvature * L_eff
