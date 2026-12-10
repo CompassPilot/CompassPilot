@@ -52,7 +52,8 @@ def test_rivian_discovery_keeps_normal_can_wiring(eps_responds):
   present.assert_not_called()
   generic_query.assert_not_called()
   if eps_responds:
-    assert car == CAR.RIVIAN_R1
+    # Fork: the R1T VIN (7FCT...) selects the separate RIVIAN_R1T platform (truck geometry).
+    assert car == CAR.RIVIAN_R1T
     assert source == structs.CarParams.FingerprintSource.fw
     assert not exact
     assert [(fw.address, fw.responseAddress, fw.bus, fw.fwVersion) for fw in firmware] == [(0x733, 0x773, 0, EPS_FW)]
