@@ -35,6 +35,12 @@ SPEED, ACCEL = 0, 1     # Kalman filter states enum
 V_EGO_STATIONARY = 4.   # no stationary object flag below this speed
 
 RADAR_TO_CAMERA = 1.52  # RADAR is ~ 1.5m ahead from center of mesh frame
+# Rivian: a radar point may confirm the camera's lead only within this lateral
+# distance of where the camera sees that lead (under a lane width). Route
+# 0000005b--ac98f523f0 at 500 s: stationary roadside points 4-7 m beside a moving
+# camera lead passed the 10 m/s speed check below 22 mph, became a 0 mph lead
+# 12-17 m ahead, and the planner requested -3.5 m/s^2 with an FCW.
+RIVIAN_LEAD_LATERAL_GATE_M = 2.5
 
 RAW_TRACK_MIN_CNT = 5  # 20 Hz updates
 RAW_LATERAL_TOL = 2.0  # m
@@ -146,8 +152,20 @@ def laplacian_pdf(x: float, mu: float, b: float):
   return math.exp(-abs(x-mu)/b)
 
 
-def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks: dict[int, Track]):
+def lead_lateral_gate(CP) -> float | None:
+  """The lateral confirmation gate for this car's radar, or None for the upstream match."""
+  return RIVIAN_LEAD_LATERAL_GATE_M if CP.brand == "rivian" and not CP.radarUnavailable else None
+
+
+def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks: dict[int, Track],
+                          lateral_gate_m: float | None = None):
   offset_vision_dist = lead.x[0] - RADAR_TO_CAMERA
+  if lateral_gate_m is not None:
+    # Only points beside the camera's lead may confirm it; a better-scoring point
+    # elsewhere must not crowd out the real car.
+    tracks = {k: c for k, c in tracks.items() if abs(c.yRel + lead.y[0]) <= lateral_gate_m}
+    if not tracks:
+      return None
 
   def prob(c):
     prob_d = laplacian_pdf(c.dRel, offset_vision_dist, lead.xStd[0])
@@ -188,10 +206,11 @@ def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: floa
 
 def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capnp._DynamicStructReader,
              model_v_ego: float, lead_prob: float, low_speed_override: bool = True,
-             path: tuple[np.ndarray, np.ndarray] | None = None) -> dict[str, Any]:
+             path: tuple[np.ndarray, np.ndarray] | None = None,
+             lateral_gate_m: float | None = None) -> dict[str, Any]:
   # Determine leads, this is where the essential logic happens
   if len(tracks) > 0 and ready and lead_prob > .5:
-    track = match_vision_to_track(v_ego, lead_msg, tracks)
+    track = match_vision_to_track(v_ego, lead_msg, tracks, lateral_gate_m)
   else:
     track = None
 
@@ -294,9 +313,11 @@ class RadarD:
   def __init__(self, delay: float = 0.0, *, adjacent_enabled: bool = False, radar_available: bool = False,
                clock_pair_fn=None, honda_bosch_a_radar: bool = False, use_voacc: bool = False,
                path_aware_low_speed: bool = False, ford_raw_radar: bool = False, ford_raw_lead: bool = True,
-               tesla_preap_radar: bool = False):
+               tesla_preap_radar: bool = False,
+               lead_lateral_gate_m: float | None = None):
     self.use_voacc = use_voacc
     self.path_aware_low_speed = path_aware_low_speed
+    self.lead_lateral_gate_m = lead_lateral_gate_m
     self.tracks: dict[int, Track] = {}
     self.ford_raw_radar = ford_raw_radar
     self.ford_raw_lead = ford_raw_radar and ford_raw_lead
@@ -474,9 +495,11 @@ class RadarD:
       else:
         lead_one = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, self.lead_prob_filters[0].x,
                             low_speed_override=True,
-                            path=model_path(sm['modelV2']) if self.path_aware_low_speed else None)
+                            path=model_path(sm['modelV2']) if self.path_aware_low_speed else None,
+                            lateral_gate_m=self.lead_lateral_gate_m)
         lead_two = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego,
-                            self.lead_prob_filters[1].x, low_speed_override=False)
+                            self.lead_prob_filters[1].x, low_speed_override=False,
+                            lateral_gate_m=self.lead_lateral_gate_m)
         if self.ford_raw_lead:
           self.ford_lead_memory[0].update(lead_one)
           self.ford_lead_memory[1].update(lead_two)
@@ -546,7 +569,8 @@ def main() -> None:
   RD = RadarD(CP.radarDelay, adjacent_enabled=adjacent_enabled, radar_available=not CP.radarUnavailable,
               honda_bosch_a_radar=honda_bosch_a, use_voacc=voacc_selected(params, CP),
               path_aware_low_speed=corolla_eligible(CP), ford_raw_radar=CP.brand == "ford" and raw_radar_enabled(CP),
-              ford_raw_lead=CP.brand == "ford" and raw_radar_lead_enabled(CP), tesla_preap_radar=is_preap_radar(CP))
+              ford_raw_lead=CP.brand == "ford" and raw_radar_lead_enabled(CP), tesla_preap_radar=is_preap_radar(CP),
+              lead_lateral_gate_m=lead_lateral_gate(CP))
   set_core_affinity([3, 5])
 
   while 1:
