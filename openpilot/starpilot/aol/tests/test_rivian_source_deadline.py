@@ -173,3 +173,82 @@ def test_combined_gas_override_late_tick_keeps_only_its_original_proof(socket_ti
     axis, state, command = drive(6, observed_state=cs, gas=True, state_stamp=fresh, **settings('combined', fresh, 4))
     assert state.enabled and axis.lateralActive and axis.longitudinalActive and command.latActive, \
       (axis.to_dict(), sd.events.names, sd.aol_fault_reason, sd.aol_authority_lost)
+
+
+
+# Route 0000006e--1d1c3e6011, 195.7 s (2026-12-11): ACC off, lateral-only AOL, the
+# driver on the gas and touching the wheel. Card's carState came 37.9 ms after the
+# previous source, 0.56 ms past the published proof's deadline, so no one-tick
+# deferral could apply and the expired output had to withdraw. The Rivian always
+# carries pcmDisable while ACC is off; the expiry treated that already-off PCM as a
+# user disable, so instead of an availability pause it raised controlsMismatch:
+# TAKE CONTROL IMMEDIATELY, AOL off. Only the already-off PCM is ignored: output
+# still stops at the deadline, and the next on-time source must re-qualify.
+EXPIRED_OFFSET = 7_860_000  # decision 37.86 ms after the source; deadline at 35.92 ms
+
+
+@pytest.mark.parametrize('gas,steering', [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize('socket_timeout', [False, True])
+def test_expired_lateral_only_source_pauses_instead_of_taking_over(gas, steering, socket_timeout):
+  case = fixture.IoniqAvailabilityTests(methodName='runTest')
+  with ExitStack() as cleanup:
+    cleanup.callback(case.doCleanups)
+    cleanup.enter_context(OpenpilotPrefix())
+    sd, controls, drive = callers(case)
+    cs = fixture.car_state()
+    cs.steeringPressed = steering
+    for tick in range(3):
+      stamp = 10_000_000_000 + tick * 10_000_000
+      old, state, command = drive(tick, observed_state=cs, gas=gas, state_stamp=stamp,
+                                  offset_ns=PUBLISHED_OFFSET if tick == 2 else 0, long_allowed=False,
+                                  **settings('lateral_only', stamp, tick + 1))
+    assert old.lateralActive and command.latActive and not state.enabled
+    assert log.OnroadEvent.EventName.pcmDisable in sd.events.names
+    deadline = old.validUntilMonoTime
+    sd.car_state_poller = mock.Mock()
+    sd.car_state_poller.poll.return_value = []
+    axis, state, command = drive(5, timeout=socket_timeout, observed_state=cs, gas=gas, state_stamp=SOURCE,
+                                 offset_ns=EXPIRED_OFFSET, long_allowed=False, **settings('lateral_only', SOURCE, 3))
+    assert not getattr(sd, 'aol_axis_publication_deferred', False)
+    # The expired output withdraws...
+    assert not axis.lateralActive and not command.latActive
+    with mock.patch('openpilot.selfdrive.controls.controlsd.time.monotonic_ns', return_value=deadline + 1):
+      expired, _ = controls.state_control()
+    assert not expired.latActive
+    # ...as an availability pause, not a take-over.
+    assert log.OnroadEvent.EventName.controlsMismatch not in sd.events.names, 'RIVIAN_EXPIRED_SOURCE_TOOK_OVER'
+    assert not sd.aol_authority_lost and sd.aol_fault_reason == 'availabilityPause', sd.aol_fault_reason
+    fresh = SOURCE + 40_000_000
+    axis, state, command = drive(6, observed_state=cs, gas=gas, state_stamp=fresh, long_allowed=False,
+                                 **settings('lateral_only', fresh, 4))
+    assert axis.lateralActive and command.latActive and not state.enabled and not command.longActive, \
+      (axis.to_dict(), sd.events.names, sd.aol_fault_reason, sd.aol_authority_lost)
+
+
+@pytest.mark.parametrize('fault', ['brake', 'button', 'lat_denied'])
+def test_expired_lateral_only_source_still_ends_on_a_real_disable(fault):
+  case = fixture.IoniqAvailabilityTests(methodName='runTest')
+  with ExitStack() as cleanup:
+    cleanup.callback(case.doCleanups)
+    cleanup.enter_context(OpenpilotPrefix())
+    sd, controls, drive = callers(case)
+    cs = fixture.car_state()
+    for tick in range(3):
+      stamp = 10_000_000_000 + tick * 10_000_000
+      old, state, command = drive(tick, observed_state=cs, state_stamp=stamp,
+                                  offset_ns=PUBLISHED_OFFSET if tick == 2 else 0, long_allowed=False,
+                                  **settings('lateral_only', stamp, tick + 1))
+    assert old.lateralActive and command.latActive
+    sd.car_state_poller = mock.Mock()
+    sd.car_state_poller.poll.return_value = []
+    changes = settings('lateral_only', SOURCE, 3)
+    if fault == 'lat_denied':
+      changes['allowed'] = False
+    elif fault == 'brake':
+      cs.brakePressed = True
+    else:
+      cs.buttonEvents = [{'type': 'cancel', 'pressed': True}]
+    axis, state, command = drive(5, observed_state=cs, state_stamp=SOURCE, offset_ns=EXPIRED_OFFSET,
+                                 long_allowed=False, **changes)
+    assert not axis.lateralActive and not command.latActive
+    assert sd.aol_fault_reason != 'availabilityPause'
