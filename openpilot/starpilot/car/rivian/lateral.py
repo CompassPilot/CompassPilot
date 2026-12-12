@@ -42,6 +42,20 @@ class RivianLateral:
     self.angle_controller = LatControlAngle(CP, CI, dt) if CP.flags & RivianFlags.ANGLE_HARNESS else None
     self.angle_steering = False
     self.angle_log = None
+    from openpilot.starpilot.car.rivian.signal_turn import TurnFollow, applies
+    self.turn_follow = TurnFollow() if applies(CP) else None
+
+  def signal_turn(self, curvature: float, CS, model_v2, automatic_turn: bool, lat_active: bool) -> float:
+    """Follow the model's own plan into a signalled low-speed turn (see signal_turn.py)."""
+    if self.turn_follow is None:
+      return curvature
+    if not lat_active:
+      self.turn_follow.reset()
+      return curvature
+    from openpilot.starpilot.car.rivian.signal_turn import plan_curvature, turn_direction
+    rate = model_v2.orientationRate
+    plan_k = plan_curvature(list(rate.t), list(rate.z), list(model_v2.velocity.x))
+    return self.turn_follow.update(curvature, CS.vEgo, turn_direction(CS, automatic_turn), plan_k)
 
   def desired_curvature(self, curvature: float, lat_active: bool) -> float:
     if self.compensate_offtracking and lat_active:
