@@ -827,8 +827,10 @@ class Controls:
     rivian_lateral = getattr(self, 'rivian_lateral', None)
     rivian_turn_delta = 0.0
     if rivian_lateral is not None:
-      # Signalled low-speed turn: follow the model's own plan in (the lane-centering baseline gets the same shift).
-      turned = rivian_lateral.signal_turn(new_desired_curvature, CS, model_v2, automatic_turn, CC.latActive)
+      # Lane Guard keeps the body off the lines; a signalled low-speed turn follows the model's own plan in.
+      # The lane-centering baseline gets the same shift, so lane centering stays a separate correction.
+      guarded = new_desired_curvature + rivian_lateral.lane_guard_curvature(CS, model_v2, CC.latActive)
+      turned = rivian_lateral.signal_turn(guarded, CS, model_v2, automatic_turn, CC.latActive)
       rivian_turn_delta = turned - new_desired_curvature
       # R1T: widen the front path so a point behind the front tracks the model.
       new_desired_curvature = rivian_lateral.desired_curvature(turned, CC.latActive)
