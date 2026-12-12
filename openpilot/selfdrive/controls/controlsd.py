@@ -822,9 +822,13 @@ class Controls:
     )
     new_desired_curvature = limit_rate(CS.vEgo, previous_curvature, new_desired_curvature, factor)
     rivian_lateral = getattr(self, 'rivian_lateral', None)
+    rivian_turn_delta = 0.0
     if rivian_lateral is not None:
+      # Signalled low-speed turn: follow the model's own plan in (the lane-centering baseline gets the same shift).
+      turned = rivian_lateral.signal_turn(new_desired_curvature, CS, model_v2, automatic_turn, CC.latActive)
+      rivian_turn_delta = turned - new_desired_curvature
       # R1T: widen the front path so a point behind the front tracks the model.
-      new_desired_curvature = rivian_lateral.desired_curvature(new_desired_curvature, CC.latActive)
+      new_desired_curvature = rivian_lateral.desired_curvature(turned, CC.latActive)
     accel_limit = 4.0 if self.CP.carFingerprint == HYUNDAI_CAR.HYUNDAI_I30_2026 else None
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, previous_curvature, new_desired_curvature, lp.roll,
                                                                absolute_lat_accel_limit=accel_limit)
@@ -832,7 +836,7 @@ class Controls:
       baseline_curvature = limit_rate(CS.vEgo, previous_curvature, lane_base_curvature, factor)
       if rivian_lateral is not None:
         # The R1T widening belongs to the command without lane centering, not to its correction.
-        baseline_curvature = rivian_lateral.desired_curvature(baseline_curvature, CC.latActive)
+        baseline_curvature = rivian_lateral.desired_curvature(baseline_curvature + rivian_turn_delta, CC.latActive)
       baseline_curvature, _ = clip_curvature(CS.vEgo, previous_curvature, baseline_curvature, lp.roll,
                                              absolute_lat_accel_limit=accel_limit)
       guarded = self.lane_centering_controller.guard_applied(model_v2, baseline_curvature, self.desired_curvature, self.curvature, CS.vEgo, lane_delay)

@@ -577,6 +577,8 @@ def main(demo=False):
   lane_clock_guard = ClockEpochGuard(initial_mono_ns, initial_boot_ns, initial_skew_ns)
   DH = DesireHelper(runtime_lane_policy)
   navigation_turn = TurnIntent(params, CP)
+  from openpilot.starpilot.car.rivian.signal_turn import TurnPulse, applies as rivian_signal_turn_applies
+  rivian_turn_pulse = TurnPulse(CP.steerRatio, CP.wheelbase) if rivian_signal_turn_applies(CP) else None
   lane_status_session = uuid.uuid4().hex
   lane_status_sequence = 0
   loop_timing = ModelLoopTiming(cloudlog.event)
@@ -623,6 +625,9 @@ def main(demo=False):
     desire = navigation_turn.select(sm, time.monotonic_ns(), DH.desire,
                                      supported=turn_supported, model_stop=bool(prev_action.shouldStop),
                                      waiting_for_lane=DH.waiting_for_lane(sm["carState"]))
+    if rivian_turn_pulse is not None:
+      # Re-send a held turn desire until the truck has turned; none right after a completed turn.
+      desire = rivian_turn_pulse.update(desire, sm["carState"])
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
