@@ -27,6 +27,9 @@ MIN_SPEED = 5.0
 MIN_LANE_PROB = 0.6
 MAX_LANE_STD = 0.3
 MIN_LANE_WIDTH = 2.6
+# The Rivian's high camera mount makes the driving model report lanes ~25% narrower than they are
+# (12/11 drives: median 2.45 m at the lookahead), so 42% of unqualified time was the 2.6 m floor.
+RIVIAN_MIN_LANE_WIDTH = 2.0
 MAX_LANE_WIDTH = 4.8
 MAX_OFFSET = 0.3
 MIN_CENTER_TO_LINE = 1.1
@@ -145,7 +148,8 @@ def _at(path: tuple[np.ndarray, np.ndarray], distance: float) -> float | None:
   return float(np.interp(distance, x, y))
 
 
-def _single_boundary_target(model: Any, paths, qualified, lookahead: float, offset: float) -> float | None:
+def _single_boundary_target(model: Any, paths, qualified, lookahead: float, offset: float,
+                            min_lane_width: float = MIN_LANE_WIDTH) -> float | None:
   """Keep the confident trajectory clear of one line; an edge only bounds it.
 
   A road edge may include a shoulder or another lane, so its midpoint is never
@@ -170,7 +174,7 @@ def _single_boundary_target(model: Any, paths, qualified, lookahead: float, offs
     if line is None or edge is None or model_y is None or path_std is None or not 0.0 <= path_std <= E2E_MAX_PATH_STD:
       return None
     left, right = (line, edge) if known_left else (edge, line)
-    if not MIN_LANE_WIDTH <= right - left <= MAX_LANE_WIDTH or not left < model_y < right:
+    if not min_lane_width <= right - left <= MAX_LANE_WIDTH or not left < model_y < right:
       return None
     # Project the existing trajectory onto the clearance interval, without
     # steering toward the unknown lane center or an edge/shoulder midpoint.
@@ -179,7 +183,8 @@ def _single_boundary_target(model: Any, paths, qualified, lookahead: float, offs
   return target
 
 
-def raw_correction(model: Any, speed_mps: float, offset_m: float, e2e_authority: float, *, _paths=None, _single_target=None) -> float | None:
+def raw_correction(model: Any, speed_mps: float, offset_m: float, e2e_authority: float, *, _paths=None, _single_target=None,
+                   min_lane_width: float = MIN_LANE_WIDTH) -> float | None:
   """Return a finite raw curvature correction, or None for unqualified model data."""
   speed = _finite_number(speed_mps)
   offset = _finite_number(offset_m)
@@ -215,7 +220,7 @@ def raw_correction(model: Any, speed_mps: float, offset_m: float, e2e_authority:
       if left is None or right is None:
         return None
       width = right - left
-      if not MIN_LANE_WIDTH <= width <= MAX_LANE_WIDTH:
+      if not min_lane_width <= width <= MAX_LANE_WIDTH:
         return None
       safe_offset = min(MAX_OFFSET, max(0.0, width * 0.5 - MIN_CENTER_TO_LINE))
       target_y = (left + right) * 0.5 + clip_scalar(offset, -safe_offset, safe_offset)
@@ -228,7 +233,8 @@ def raw_correction(model: Any, speed_mps: float, offset_m: float, e2e_authority:
             path_std is None or not 0. <= path_std <= E2E_MAX_PATH_STD):
           return None
       target_y = (_single_target if _single_target is not None else
-                  _single_boundary_target(model, (left_path, right_path, model_path, std_path), qualified, lookahead, offset))
+                  _single_boundary_target(model, (left_path, right_path, model_path, std_path), qualified, lookahead, offset,
+                                          min_lane_width))
       if target_y is None:
         return None
     error = target_y - model_y
@@ -284,14 +290,15 @@ def _damp_centering_reinforcement(correction: float, base: float, speed: float, 
 
 class LaneCenteringController:
   def __init__(self, *, body: BodyDimensions | None = None, body_required: bool = False,
-               damp_centered_highway: bool = False) -> None:
+               damp_centered_highway: bool = False, min_lane_width: float = MIN_LANE_WIDTH) -> None:
     self._correction = 0.0
     self._position_trim = 0.0
     self._position_age = 0.0
     self._position_clock = 0.0
     self._command_history: deque[tuple[float, float, float]] = deque(maxlen=150)
     self._geometry_cache = None
-    self._tracker = SingleLineTracker()
+    self._min_lane_width = min_lane_width
+    self._tracker = SingleLineTracker(min_lane_width)
     self._body = body
     self._body_required = body_required
     self._damp_centered_highway = damp_centered_highway
@@ -436,7 +443,7 @@ class LaneCenteringController:
     else:
       self._geometry_cache = None
     tracked = self._tracker.target(observation.model, observation.model_sample_id, speed, dt, offset, revision=geometry)
-    raw = None if tracked.blocked else raw_correction(observation.model, speed, offset, authority,
+    raw = None if tracked.blocked else raw_correction(observation.model, speed, offset, authority, min_lane_width=self._min_lane_width,
                                                      _paths=paths, _single_target=tracked.y)
     if raw is None or not math.isfinite(raw):
       return self._fade(base, dt, "unqualified_model")
@@ -459,7 +466,8 @@ class LaneCenteringController:
           acquire_error = max(CENTER_ERROR_DEADBAND, min(POSITION_ACQUIRE_ERROR, 2. * line_std))
           self._position_age = self._position_age + dt if abs(position_error) > acquire_error or self._position_trim != 0. else 0.
           error = math.copysign(max(0., abs(position_error) - CENTER_ERROR_DEADBAND), position_error)
-          unattenuated = raw_correction(observation.model, speed, offset, 0., _paths=paths, _single_target=tracked.y)
+          unattenuated = raw_correction(observation.model, speed, offset, 0., _paths=paths, _single_target=tracked.y,
+                                        min_lane_width=self._min_lane_width)
           weight = 1. if unattenuated == 0. else abs(raw / unattenuated) if unattenuated is not None else 0.
           if weight == 0. or raw * error < 0. or raw * self._position_trim < 0.:
             self._position_trim = 0.

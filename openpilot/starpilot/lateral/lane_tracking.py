@@ -20,7 +20,8 @@ class SingleLineTracker:
   MAX_PATH_DISAGREEMENT = 0.8
   MIN_CLEARANCE = 1.1
 
-  def __init__(self):
+  def __init__(self, min_lane_width: float = 2.6):
+    self.min_lane_width = min_lane_width
     self.reset()
 
   def reset(self):
@@ -89,14 +90,14 @@ class SingleLineTracker:
         widths = []
         for distance in samples:
           left, right = (self._at(line, distance) for line in lines)
-          if left is None or right is None or not 2.6 <= right - left <= 4.8:
+          if left is None or right is None or not self.min_lane_width <= right - left <= 4.8:
             raise ValueError
           slope = sum(float(np.interp(distance, x, np.gradient(y, x))) for x, y in valid_lines) * 0.5
           widths.append((right - left) / math.hypot(1.0, slope))
         if not all(math.isfinite(value) for value in widths):
           raise ValueError
         width = sorted(widths)[1]
-        if not 2.6 <= width <= 4.8:
+        if not self.min_lane_width <= width <= 4.8:
           raise ValueError
         self.width, self.width_at, self.width_travel = width, self.clock, self.travel
         self._clear_line()

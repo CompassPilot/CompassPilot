@@ -57,6 +57,8 @@ from openpilot.starpilot.lateral.lane_centering import (
   LaneCenteringInput,
   LaneCenteringRequest,
   LaneCenteringResult,
+  MIN_LANE_WIDTH,
+  RIVIAN_MIN_LANE_WIDTH,
 )
 from openpilot.starpilot.car.toyota.prius_path import reconcile_prius_path
 from openpilot.starpilot.lateral.lane_feedback import feedback_message
@@ -218,6 +220,7 @@ class Controls:
       body=interface_dimensions(self.CI, self.CP) if predict_lane_clearance else None,
       body_required=predict_lane_clearance,
       damp_centered_highway=camry_highway_damping,
+      min_lane_width=RIVIAN_MIN_LANE_WIDTH if self.CP.brand == 'rivian' else MIN_LANE_WIDTH,
     )
     self.highway_correction_gain = HighwayCorrectionGain()
     self.highway_smoothing_supported = lateral_supported(self.CP)
