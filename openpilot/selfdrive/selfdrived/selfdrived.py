@@ -1037,6 +1037,25 @@ class SelfdriveD:
     from openpilot.starpilot.car.rivian.aol import source_deadline_supported
     return self.CP.brand == 'rivian' and source_deadline_supported(self.CP)
 
+  def rivian_expiry_user_disable(self, CS, proof):
+    """Whether an expired source's events include a real user disable.
+
+    The Rivian publishes pcmDisable for as long as ACC is off, so an expired
+    lateral-only AOL source always carried it and took over instead of pausing
+    (route 0000006e--1d1c3e6011 195.7 s). That already-off PCM is not a new
+    cancellation; every other user disable still counts. Other cars unchanged.
+    """
+    if not self.events.contains(ET.USER_DISABLE):
+      return False
+    if not (self.rivian_source_deadline_supported() and proof is not None and proof[8] and not proof[9] and
+            not self.enabled and not self.active and
+            CS.cruiseState.available and not CS.cruiseState.enabled and
+            self.CS_prev.cruiseState.available and not self.CS_prev.cruiseState.enabled and
+            all(valid and sample.cruiseState.available and not sample.cruiseState.enabled
+                for sample, valid in getattr(self, 'car_state_samples', ()))):
+      return True
+    return any(event.userDisable and event.name != EventName.pcmDisable for event in self.events.to_msg())
+
   def held_bolt_paddle(self, CS):
     previous = self.CS_prev
     return (CS.regenBraking and previous.regenBraking and not CS.brakePressed and not previous.brakePressed and
@@ -1693,7 +1712,8 @@ class SelfdriveD:
         getattr(self, 'aol_fault_reason', 'none') in ('none', 'availabilityPause') and
         not self.aol_authority_lost and not self.events.contains(ET.IMMEDIATE_DISABLE) and
         (not self.events.contains(ET.SOFT_DISABLE) or availability_only(self.events.to_msg())) and
-        not self.events.contains(ET.USER_DISABLE)):
+        not self.rivian_expiry_user_disable(CS, getattr(self, 'aol_step_input_proof',
+                                                        getattr(self, 'aol_published_input_proof', None)))):
       self.events.add(EventName.commIssue)
       native = current_native(self.sm, self.CP, now_ns=now_ns, axis_session_id=self.aol_session_id)
       from openpilot.starpilot.aol.transport_pause import _healthy_transport_native
@@ -1919,7 +1939,8 @@ class SelfdriveD:
     retained = False
     if (intent is not None and pause is not None and not self.aol_authority_lost and
         getattr(self, 'aol_fault_reason', 'none') == 'none' and
-        not any(self.events.contains(kind) for kind in (ET.USER_DISABLE, ET.SOFT_DISABLE, ET.IMMEDIATE_DISABLE))):
+        not self.rivian_expiry_user_disable(CS, proof) and
+        not any(self.events.contains(kind) for kind in (ET.SOFT_DISABLE, ET.IMMEDIATE_DISABLE))):
       self.events.add(EventName.commIssue)
       native = current_native(self.sm, self.CP, now_ns=now_ns, axis_session_id=self.aol_session_id)
       from openpilot.starpilot.aol.transport_pause import _healthy_transport_native
