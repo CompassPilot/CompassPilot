@@ -44,6 +44,31 @@ class RivianLateral:
     self.angle_log = None
     from openpilot.starpilot.car.rivian.signal_turn import TurnFollow, applies
     self.turn_follow = TurnFollow() if applies(CP) else None
+    from openpilot.starpilot.car.rivian.lane_guard import RIVIAN, LaneGuard
+    self.lane_guard = LaneGuard(RIVIAN, dt) if applies(CP) else None
+    self.lane_guard_enabled = False
+    self._lane_guard_frame = 0
+    self._params = None
+
+  def _read_lane_guard_setting(self):
+    # Galaxy toggle, read once a second so it applies without a restart.
+    if self._lane_guard_frame % 100 == 0:
+      try:
+        if self._params is None:
+          from openpilot.common.params import Params
+          self._params = Params()
+        self.lane_guard_enabled = bool(self._params.get_bool('RivianLaneGuard'))
+      except Exception:
+        self.lane_guard_enabled = False
+    self._lane_guard_frame += 1
+
+  def lane_guard_curvature(self, CS, model_v2, lat_active: bool) -> float:
+    """Extra curvature that keeps the body off the lines and road edges (0 when Lane Guard is off)."""
+    if self.lane_guard is None:
+      return 0.0
+    self._read_lane_guard_setting()
+    return self.lane_guard.update(CS.vEgo, model_v2, bool(lat_active and self.lane_guard_enabled),
+                                  blinker=bool(CS.leftBlinker or CS.rightBlinker), driver_steering=bool(CS.steeringPressed))
 
   def signal_turn(self, curvature: float, CS, model_v2, automatic_turn: bool, lat_active: bool) -> float:
     """Follow the model's own plan into a signalled low-speed turn (see signal_turn.py)."""
