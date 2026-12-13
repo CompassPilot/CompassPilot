@@ -204,6 +204,7 @@ static bool rivian_tx_hook(const CANPacket_t *msg) {
     }
     if (tx) {
       rivian_harness_aol_steer_sent(false, steer_req);
+      rivian_aol_steer_sent(steer_req);
     }
   }
 

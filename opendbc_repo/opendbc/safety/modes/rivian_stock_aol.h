@@ -3,25 +3,28 @@
 // A normal stock engagement grants one GEN1 torque session. Standby is
 // availability only; host requests cannot manufacture a physical grant.
 // With the stalk toggle configured the latch follows the Extreme harness
-// (rivian_harness_aol.h), with no pedal condition so it works from a stop on
-// the brake and on the move on the accelerator (one-pedal driving):
-// - an ACC engagement in Drive arms it;
-// - a half-up press and release (VDM_UserAdasRequest 0 -> 1 -> 0, never
-//   full-up) made in Drive with ACC in standby arms it (the host turns AOL off
-//   with the same gesture by withdrawing its request);
-// - a full-up press with ACC not engaged disarms it once the host stops
-//   requesting steering (at most RIVIAN_AOL_STALK_OFF_MAX_US), so in-flight
-//   torque frames are not blocked;
+// (rivian_harness_aol.h) rule for rule:
+// - an ACC engagement in Drive arms it, pedal held or not;
+// - a half-up press (VDM_UserAdasRequest rising to 1, resolved on the next
+//   ACM_Status so passing through to full-up does not count) made with ACC not
+//   engaged toggles it: arm in Drive, or disarm;
+// - a full-up press with ACC not engaged disarms it;
+// - a fresh host lateral request re-arms it only inside the stalk's physical
+//   gates (Drive, ACC available, brake released, full-up released), so the
+//   host's own stalk toggle and the latch cannot disagree;
 // - leaving Drive disarms it.
+// Stalk disarms complete once the host stops steering (at most
+// RIVIAN_AOL_STALK_OFF_MAX_US) so in-flight torque frames are not blocked.
 // It only allows steering while rivian_aol_permission() sees Drive, ACC
 // available and EPS/TOI healthy, and every existing disarm still clears it
 // (EPS shutdown, ACC unavailable, RX/heartbeat loss).
 #define RIVIAN_AOL_STALK_OFF_MAX_US 200000U
 static bool rivian_aol_enabled = false;
 static bool rivian_aol_stalk_toggle = false;
-static bool rivian_aol_stalk_press = false;
+static bool rivian_aol_lkas_pending = false;
 static bool rivian_aol_stalk_off_pending = false;
 static uint32_t rivian_aol_stalk_off_ts = 0U;
+static bool rivian_aol_torque_active = false;
 static uint8_t rivian_aol_prev_user_request = 0U;
 static bool rivian_aol_longitudinal = false;
 static bool rivian_aol_token = false;
@@ -52,16 +55,44 @@ static void rivian_aol_reset(void) {
   rivian_aol_feature = 0U;
   rivian_aol_grant_ts = 0U;
   rivian_aol_stalk_toggle = false;
-  rivian_aol_stalk_press = false;
+  rivian_aol_lkas_pending = false;
   rivian_aol_prev_user_request = 0U;
+  rivian_aol_torque_active = false;
+}
+
+// Complete a pending stalk AOL-off once the host has stopped steering, as the
+// harness does (rivian_harness_aol_steer_sent).
+static void rivian_aol_steer_sent(bool active) {
+  rivian_aol_torque_active = active;
+  if (rivian_aol_stalk_off_pending && !rivian_aol_torque_active) {
+    rivian_aol_clear();
+  }
 }
 
 static bool rivian_aol_physical_gates(void) {
   return rivian_aol_drive && !brake_pressed && !gas_pressed && rivian_aol_eps_ok && rivian_aol_toi_ok;
 }
 
+static void rivian_aol_stalk_off(void) {
+  if (rivian_aol_token && !rivian_aol_stalk_off_pending) {
+    if (rivian_aol_torque_active) {
+      rivian_aol_stalk_off_pending = true;
+      rivian_aol_stalk_off_ts = microsecond_timer_get();
+    } else {
+      rivian_aol_clear();
+    }
+  }
+}
+
 static void rivian_aol_request(uint8_t mask) {
   rivian_aol_requested |= mask != 0U;
+  // Stalk toggle: as on the Extreme harness, a host lateral request re-arms the
+  // latch only inside the physical gates the stalk uses.
+  if (rivian_aol_stalk_toggle && ((mask & 1U) != 0U) && !rivian_aol_token && !rivian_aol_stalk_off_pending &&
+      rivian_aol_drive && acc_main_on && !brake_pressed && (rivian_aol_prev_user_request != 2U)) {
+    rivian_aol_token = true;
+    rivian_aol_pending = false;
+  }
 }
 
 static uint8_t rivian_aol_request_mask(void) {
@@ -90,10 +121,10 @@ static uint8_t rivian_aol_request_mask(void) {
 }
 
 static uint8_t rivian_aol_permission(void) {
-  // A driver's full-up AOL-off completes once the host withdraws its steering
-  // request, or after RIVIAN_AOL_STALK_OFF_MAX_US at most.
-  if (rivian_aol_stalk_off_pending && (((aol_host_axis_mask & 1U) == 0U) ||
-      (safety_get_ts_elapsed(microsecond_timer_get(), rivian_aol_stalk_off_ts) > RIVIAN_AOL_STALK_OFF_MAX_US))) {
+  // A driver's stalk AOL-off completes once the host stops steering (rivian_aol_steer_sent),
+  // or after RIVIAN_AOL_STALK_OFF_MAX_US at most.
+  if (rivian_aol_stalk_off_pending &&
+      (safety_get_ts_elapsed(microsecond_timer_get(), rivian_aol_stalk_off_ts) > RIVIAN_AOL_STALK_OFF_MAX_US)) {
     rivian_aol_clear();
   }
   const uint8_t request = rivian_aol_request_mask();
@@ -134,6 +165,7 @@ static void rivian_aol_observe(const CANPacket_t *msg) {
       if ((feature == 1U) && (rivian_aol_feature != 1U)) {
         if (rivian_aol_stalk_toggle) {
           // Harness-like: any ACC engagement in Drive arms the latch, pedal held or not.
+          rivian_aol_lkas_pending = false;
           if (rivian_aol_drive) {
             rivian_aol_stalk_off_pending = false;
             rivian_aol_token = true;
@@ -145,6 +177,17 @@ static void rivian_aol_observe(const CANPacket_t *msg) {
           rivian_aol_grant_ts = microsecond_timer_get();
         } else {
         }
+      } else if (rivian_aol_lkas_pending) {
+        // Resolve the deferred half-up toggle on the next 100 Hz ACM_Status, as the harness does.
+        rivian_aol_lkas_pending = false;
+        if (rivian_aol_token) {
+          rivian_aol_stalk_off();
+        } else if (rivian_aol_drive) {
+          rivian_aol_token = true;
+          rivian_aol_pending = false;
+        } else {
+        }
+      } else {
       }
       rivian_aol_feature = feature;
       acc_main_on = (feature == 0U) || (feature == 1U);
@@ -154,25 +197,15 @@ static void rivian_aol_observe(const CANPacket_t *msg) {
     }
     if (rivian_aol_stalk_toggle && msg_matches(msg, 0x162U, 0U)) {
       const uint8_t user_request = msg->data[7] & 0x7U;
-      if ((user_request == 1U) && (rivian_aol_prev_user_request == 0U)) {
-        // Only a press made with ACC in standby: with ACC engaged UP_1 is the driver cancelling ACC.
-        rivian_aol_stalk_press = rivian_aol_feature == 0U;
-      } else if ((user_request == 0U) && (rivian_aol_prev_user_request == 1U)) {
-        if (rivian_aol_stalk_press && !rivian_aol_token && (rivian_aol_feature == 0U) && rivian_aol_drive) {
-          rivian_aol_token = true;
-          rivian_aol_pending = false;
-        }
-        rivian_aol_stalk_press = false;
-      } else if (user_request != 1U) {
-        // Full-up (UP_2) or anything unexpected abandons the press.
-        rivian_aol_stalk_press = false;
-      } else {
+      // Half-up with ACC engaged is the driver cancelling ACC: the latch stays, as on the harness.
+      if ((user_request == 1U) && (rivian_aol_prev_user_request != 1U) && (rivian_aol_prev_user_request != 2U) &&
+          (rivian_aol_feature != 1U)) {
+        rivian_aol_lkas_pending = true;
       }
-      // Full-up with ACC engaged is the driver cancelling ACC; with ACC off it turns AOL off.
-      if ((user_request == 2U) && (rivian_aol_prev_user_request != 2U) && (rivian_aol_feature != 1U) &&
-          rivian_aol_token && !rivian_aol_stalk_off_pending) {
-        rivian_aol_stalk_off_pending = true;
-        rivian_aol_stalk_off_ts = microsecond_timer_get();
+      // Full-up with ACC engaged only cancels ACC; with ACC off it turns AOL off.
+      if ((user_request == 2U) && (rivian_aol_prev_user_request != 2U) && (rivian_aol_feature != 1U)) {
+        rivian_aol_lkas_pending = false;
+        rivian_aol_stalk_off();
       }
       rivian_aol_prev_user_request = user_request;
     }

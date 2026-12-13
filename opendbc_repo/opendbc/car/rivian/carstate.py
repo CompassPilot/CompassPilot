@@ -26,7 +26,7 @@ class CarState(CarStateBase):
     super().__init__(CP)
     self.last_speed = V_CRUISE_MAX
     self.cancel_request = False
-    self.full_up_request = False
+    self.prev_cruise_enabled = False
     self.base_gen1 = CP.flags == 0
     self.harness = bool(CP.flags & HARNESS_FLAGS)
     self.longitudinal_state = RivianLongitudinalState(CP)
@@ -141,18 +141,20 @@ class CarState(CarStateBase):
       ret.steerFaultPermanent = self.eac_status == 4
       # UP_1 is the same factual cancel request emitted by riviancan. Do not
       # invent MAIN/LKAS or SET/RES events from availability/cruise changes.
-      user_request = cp.vl["VDM_AdasSts"]["VDM_UserAdasRequest"]
-      cancel = user_request == 1
+      stalk_toggle = bool(self.CP.safetyConfigs[0].safetyParam & RivianSafetyFlags.AOL_STALK_TOGGLE)
+      cancel = cp.vl["VDM_AdasSts"]["VDM_UserAdasRequest"] == 1
       events = []
+      if stalk_toggle:
+        # Report the stalk exactly as the Extreme harness does (rivian_stock_aol.h mirrors its latch):
+        # half-up as LKAS and full-up as altButton2 with ACC off, and half-up as cancel only while it is
+        # cancelling ACC. A cancel press with ACC off read as a disengagement and dropped AOL
+        # (R1S route 00000003--0c0e50023e).
+        cancel = cancel and (self.cancel_request or ret.cruiseState.enabled or self.prev_cruise_enabled)
+        events.extend(self.longitudinal_state.update_stalk_controls(ret, can_parsers, self.stalk_controls_enabled))
+      self.prev_cruise_enabled = ret.cruiseState.enabled
       if cancel != self.cancel_request:
         events.append(structs.CarState.ButtonEvent(type=structs.CarState.ButtonEvent.Type.cancel, pressed=cancel))
       self.cancel_request = cancel
-      # With the stock stalk toggle, report full-up (UP_2) as the Extreme harness does, so the
-      # host AOL latch can end with it like the native latch does (rivian_stock_aol.h).
-      full_up = bool(self.CP.safetyConfigs[0].safetyParam & RivianSafetyFlags.AOL_STALK_TOGGLE) and user_request == 2
-      if full_up != self.full_up_request:
-        events.append(structs.CarState.ButtonEvent(type=structs.CarState.ButtonEvent.Type.altButton2, pressed=full_up))
-      self.full_up_request = full_up
       if events:
         ret.buttonEvents = events
 
