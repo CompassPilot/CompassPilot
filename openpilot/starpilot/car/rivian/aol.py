@@ -64,7 +64,8 @@ class RivianStockCardIntent(AolCardIntent):
   observe_stock_engagement = True
 
   def __init__(self, settings, *, stalk_toggle=False):
-    super().__init__(settings, explicit_latch=True, lkas_button_supported=False)
+    # With the stalk toggle the half-up stalk arrives as LKAS, exactly as on the Extreme harness.
+    super().__init__(settings, explicit_latch=True, lkas_button_supported=stalk_toggle)
     self.cancel_held = False
     self.cancel_ticks = 0
     self.cancel_during_acc = False

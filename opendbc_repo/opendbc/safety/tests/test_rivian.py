@@ -484,165 +484,110 @@ class TestRivianHarnessAOLSafety(unittest.TestCase):
 
 
 class TestRivianStockStalkAOLSafety(TestRivianHarnessAOLSafety):
-  """Stock comma harness (R1S/R1T base GEN1): the half-up stalk toggle grants AOL like an ACC engagement."""
+  """Stock comma harness (R1S/R1T base GEN1) with the stalk toggle: the native latch follows the Extreme
+  harness rule for rule, so every inherited harness test applies except the harness-only options below."""
 
-  BASE_FLAGS = 0
+  BASE_FLAGS = RivianSafetyFlags.AOL_STALK_TOGGLE
 
-  def _press(self, during=None, release=None, **kwargs):
-    # VDM_UserAdasRequest 0 -> 1 -> 0, ACC in standby unless overridden.
-    self._feed(request=0, **kwargs)
-    self._feed(user_request=1, request=0, **{**kwargs, **(during or {})})
-    return self._feed(request=0, **{**kwargs, **(release or {})})
+  def _torque(self, active):
+    msg = self.packer.make_can_msg_safety("ACM_lkaHbaCmd", 0, {"ACM_lkaStrToqReq": 0, "ACM_lkaActToi": int(active)})
+    return bool(self.safety.safety_tx_hook(msg))
 
-  def test_requires_aol_experience_and_known_params(self):
-    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE, alternative=0))
-    self._press()
-    self.assertEqual(0, self._feed())
+  def test_without_the_toggle_the_stock_path_is_unchanged(self):
+    # Plain stock profile: neither the stalk nor a host request arms anything; only the ordinary ACC
+    # engagement grants, through its pending window (one later host request).
+    self.safety.set_alternative_experience(32)
+    self.assertEqual(0, self.safety.set_safety_hooks(CarParams.SafetyModel.rivian, 0))
+    self.safety.set_aol_test_heartbeat(True)
+    got = [self._feed(**kwargs) for kwargs in ({}, {'user_request': 1}, {}, {}, {'feature': 1}, {'feature': 1})]
+    self.assertEqual([0, 0, 0, 0, 0, 1], got)
 
-  def test_without_the_toggle_a_standby_press_grants_nothing(self):
+  def test_half_up_toggles_with_a_pedal_held(self):
+    # R1S route 00000003--0c0e50023e: the half-up press while AOL was on must turn it off, on the accelerator.
+    for pedal in ({'gas': 20}, {'brake': True}, {}):
+      self.assertEqual(0, self._hooks())
+      self._feed(request=0, **pedal)
+      self._feed(user_request=1, request=0, **pedal)
+      self._feed(request=0, **pedal)
+      self.assertEqual(1, self._feed(request=1, **{k: v for k, v in pedal.items() if k != 'brake'}), pedal)
+      self._feed(user_request=1)
+      self._feed()
+      self.assertEqual(0, self._feed(request=0))
+
+  def test_half_up_with_acc_engaged_keeps_aol(self):
     self.assertEqual(0, self._hooks())
-    self._press()
-    for _ in range(3):
-      self.assertEqual(0, self._feed())
-
-  def test_short_press_in_standby_grants_like_an_engagement(self):
-    for flags in (RivianSafetyFlags.AOL_STALK_TOGGLE, RivianSafetyFlags.AOL_STALK_TOGGLE | RivianSafetyFlags.R1T):
-      self.assertEqual(0, self._hooks(flags))
-      self.assertEqual(0, self._feed())
-      self._press()
-      self.assertEqual(1, self._feed())
-      self.assertEqual(1, self._feed())
-      # Leaving Drive still clears it, and a fresh press is needed afterwards.
-      self.assertEqual(0, self._feed(gear=1))
-      self.assertEqual(0, self._feed(gear=4))
-
-  def test_arms_with_a_pedal_held_like_the_harness(self):
-    # From a stop on the brake, or on the move on the accelerator (one-pedal): the latch arms either way.
-    for pedal in ({'brake': True}, {'gas': 20}):
-      self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
-      self._press(**pedal)
-      self.assertEqual(1, self._feed(**pedal), pedal)
-
-  def test_steering_waits_for_a_healthy_eps(self):
-    # Armed at a stop while EPS/TOI is not ready: no steering until it is, without another press.
-    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
-    self._press(eps_state=5)
-    self.assertEqual(0, self._feed(eps_state=5))
-    self.assertEqual(1, self._feed())
-
-  def test_only_in_drive(self):
-    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
-    self._press(gear=3)
-    self.assertEqual(0, self._feed(gear=3))
-    self.assertEqual(0, self._feed())
-
-  def test_full_up_abandons_the_press(self):
-    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
-    self._feed(request=0)
-    self._feed(user_request=1, request=0)
-    self._feed(user_request=2, request=0)
-    self._feed(user_request=1, request=0)
-    self._feed(request=0)
-    self.assertEqual(0, self._feed())
-
-  def test_a_press_made_with_acc_engaged_keeps_aol(self):
-    # With ACC engaged UP_1 is the driver cancelling ACC: the latch ACC armed stays, as on the harness.
-    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
     self.assertEqual(1, self._feed(feature=1))
     self.assertEqual(1, self._feed(feature=1, user_request=1))
     self.assertEqual(1, self._feed(feature=0))
     self.assertEqual(1, self._feed())
 
-  def test_latch_waits_for_a_later_host_request(self):
-    # Like the harness latch, the arm does not lapse while the host has not requested steering yet.
-    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
-    self._press()
-    for _ in range(20):
-      self.assertEqual(0, self._feed(request=0))
-    self.assertEqual(1, self._feed())
-
-  def test_acc_engagement_arms_and_host_cannot_request_outside_drive(self):
-    # Without the toggle the ordinary stock ACC path is unchanged (its grant needs controls_allowed and
-    # released pedals, which this feed never produces); with it, ACC arms like the harness.
-    expected = {0: [0, 0, 0, 0, 0, 0], int(RivianSafetyFlags.AOL_STALK_TOGGLE): [1, 1, 1, 1, 0, 0]}
-    for flags, seq in expected.items():
-      self.assertEqual(0, self._hooks(flags))
-      got = [self._feed(feature=1) for _ in range(3)] + [self._feed(feature=0), self._feed(gear=1), self._feed(gear=4)]
-      self.assertEqual(seq, got, flags)
-
-  def test_acc_engagement_arms_with_a_pedal_held_like_the_harness(self):
-    # Route 00000002--147c38f0a7 37.9 s / 252.1 s: ACC engaged with the accelerator held (one-pedal).
-    for pedal in ({'gas': 20}, {}):
-      self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
-      self.assertEqual(0, self._feed(request=0, **pedal))
-      self.assertEqual(1, self._feed(feature=1, **pedal), pedal)
-      # ACC ending keeps the latch, as on the harness.
-      self.assertEqual(1, self._feed(feature=0, **pedal))
-
-  def test_full_up_with_acc_off_disarms_after_the_host_stops(self):
-    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
-    self._press()
-    self.assertEqual(1, self._feed())
-    # The host is still steering on the first full-up frames: keep them, then end on its withdrawal.
-    self.assertEqual(1, self._feed(user_request=2))
-    self.assertEqual(0, self._feed(user_request=2, request=0))
-    self.assertEqual(0, self._feed())
-
-  def test_full_up_grace_is_bounded(self):
-    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
-    self._press()
-    self.assertEqual(1, self._feed())
-    self.assertEqual(1, self._feed(user_request=2))
-    for _ in range(20):  # 10 ms per feed
-      self._feed(user_request=2)
-    self.assertEqual(0, self._feed(user_request=2))
-
-  def test_full_up_with_acc_engaged_only_cancels_acc(self):
-    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
-    self.assertEqual(1, [self._feed(feature=1) for _ in range(2)][-1])
-    self.assertEqual(1, self._feed(feature=1, user_request=2))
-    self.assertEqual(1, self._feed(feature=0, user_request=2))
-    self.assertEqual(1, self._feed(feature=0))
+  def test_acc_engagement_arms_with_a_pedal_held(self):
+    # R1S route 00000002--147c38f0a7 37.9 s / 252.1 s: ACC engaged with the accelerator held.
+    self.assertEqual(0, self._hooks())
+    self.assertEqual(0, self._feed(request=0, gas=20))
+    self.assertEqual(1, self._feed(feature=1, gas=20))
+    self.assertEqual(1, self._feed(feature=0, gas=20))
 
   def test_leaving_drive_disarms(self):
-    for gear in (2, 3):  # reverse, neutral
-      self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
-      self._press()
+    for gear in (2, 3):
+      self.assertEqual(0, self._hooks())
+      self._feed(feature=1)
       self.assertEqual(1, self._feed())
       self.assertEqual(0, self._feed(gear=gear))
-      self.assertEqual(0, self._feed(gear=4))
+      self.assertEqual(0, self._feed(gear=4, request=0))
 
-  # Harness-only behaviors that do not apply to the stock profile.
+  def test_steering_waits_for_a_healthy_eps(self):
+    self.assertEqual(0, self._hooks())
+    self._feed(feature=1, eps_state=5)
+    self.assertEqual(0, self._feed(eps_state=5))
+    self.assertEqual(1, self._feed())
+
+  def test_stalk_aol_off_keeps_inflight_steering_until_host_stops(self):
+    for user_request in (2, 1):
+      self.assertEqual(0, self._hooks())
+      self._feed(feature=1)
+      self.assertEqual(1, self._feed())
+      self.assertTrue(self._torque(True))
+      self.assertEqual(1, self._feed(user_request=user_request))
+      self.assertEqual(1, self._feed(user_request=user_request))
+      self.assertTrue(self._torque(True))
+      # The host's first inactive frame completes the driver's AOL-off.
+      self.assertTrue(self._torque(False))
+      self.assertEqual(0, self._feed(user_request=user_request, request=0))
+      self.assertEqual(0, self._feed(request=0))
+
+  def test_stalk_aol_off_grace_is_bounded(self):
+    self.assertEqual(0, self._hooks())
+    self._feed(feature=1)
+    self.assertEqual(1, self._feed())
+    self.assertTrue(self._torque(True))
+    self.assertEqual(1, self._feed(user_request=2))
+    for _ in range(20):  # 10 ms per feed
+      self.assertEqual(1, self._feed(user_request=2))
+    self.assertEqual(0, self._feed(user_request=2))
+
+  def test_non_stalk_disarms_stay_immediate_while_steering(self):
+    self.assertEqual(0, self._hooks())
+    self._feed(feature=1)
+    self.assertEqual(1, self._feed())
+    self.assertTrue(self._torque(True))
+    self.assertEqual(0, self._feed(gear=3))
+
+  # Extreme-harness-only options or channels.
   def test_drive_startup_arms_latch(self):
     pass
 
   def test_brake_behavior(self):
-    pass
-
-  def test_full_up_stalk_and_acm_unavailable_disarm(self):
-    pass
+    # The stock profile has no brake-disarm option: braking keeps AOL, and the host cannot re-arm while braking.
+    self.assertEqual(0, self._hooks())
+    self._feed(feature=1)
+    self.assertEqual(1, self._feed(brake=True))
+    self.assertEqual(0, self._hooks())
+    self.assertEqual(0, self._feed(brake=True))
+    self.assertEqual(1, self._feed())
 
   def test_gas_keeps_longitudinal_axis_but_blocks_accel(self):
     pass
-
-  def test_full_up_stalk_with_acc_engaged_only_cancels_acc(self):
-    pass
-
-  def test_stalk_aol_off_keeps_inflight_steering_until_host_stops(self):
-    pass
-
-  def test_stalk_aol_off_grace_is_bounded(self):
-    pass
-
-  def test_non_stalk_disarms_stay_immediate_while_steering(self):
-    pass
-
-  def test_eps_shutdown_disarms(self):
-    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
-    self._press()
-    self.assertEqual(1, self._feed())
-    self.assertEqual(0, self._feed(eps_state=4, request=0))
-    self.assertEqual(0, self._feed(eps_state=1))
 
 
 class TestRivianIgnition(common.SafetyTestBase):

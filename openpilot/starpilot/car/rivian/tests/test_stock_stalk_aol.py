@@ -66,10 +66,11 @@ class FakeParams:
     return self.values.get(key) == b'1'
 
 
-@pytest.mark.parametrize('cancel,aol,expected', [(b'9', b'1', True), (b'0', b'1', False), (b'9', b'0', False)])
-def test_startup_preference_follows_the_cancel_button(monkeypatch, cancel, aol, expected):
+@pytest.mark.parametrize('lkas,cancel,aol,expected', [(b'9', b'0', b'1', True), (b'0', b'9', b'1', True),
+                                                      (b'0', b'0', b'1', False), (b'9', b'9', b'0', False)])
+def test_startup_preference_follows_the_lkas_or_cancel_button(monkeypatch, lkas, cancel, aol, expected):
   from openpilot.starpilot.car.rivian import preferences
-  values = {'CancelButtonControl': cancel, 'AlwaysOnLateral': aol, 'SafeMode': b'0'}
+  values = {'LKASButtonControl': lkas, 'CancelButtonControl': cancel, 'AlwaysOnLateral': aol, 'SafeMode': b'0'}
   monkeypatch.setattr(preferences, 'read_saved', lambda params, key, limit=16: (values.get(key), True))
   assert read_startup(FakeParams(values), enabled=True)['rivian_stock_stalk_toggle'] == expected
 
@@ -137,13 +138,48 @@ def test_configured_long_press_keeps_its_own_action():
   assert not intent.allowed_latch
 
 
+def stalk_settings():
+  return AolSettings(enabled=True, pause_brake_mps=0.0, lkas_action=AOL_TOGGLE, main_action=0, distance_actions=(0, 0, 0),
+                     cancel_actions=(AOL_TOGGLE, 0, 0), default_physical_buttons=False, lkas_unassigned=False)
+
+
 def stalk_intent():
-  return RivianStockCardIntent(settings(), stalk_toggle=True)
+  intent = RivianStockCardIntent(stalk_settings(), stalk_toggle=True)
+  intent.update(state())  # the stalk is seen at rest before the first toggle, as on a real drive
+  return intent
+
+
+def lkas(intent, cruise=False, now=1):
+  cs = structs.CarState(canValid=True, gearShifter=structs.CarState.GearShifter.drive)
+  cs.cruiseState.available = True
+  cs.cruiseState.enabled = cruise
+  cs.buttonEvents = [structs.CarState.ButtonEvent(type=ButtonType.lkas, pressed=True)]
+  intent.update(cs.as_reader(), now_ns=now)
+  cs.buttonEvents = [structs.CarState.ButtonEvent(type=ButtonType.lkas, pressed=False)]
+  intent.update(cs.as_reader(), now_ns=now + 10)
+
+
+def test_stalk_mode_half_up_toggles_aol_both_ways_like_the_harness():
+  # R1S route 00000003--0c0e50023e: the half-up press with AOL on must turn it off.
+  intent = stalk_intent()
+  lkas(intent, now=1)
+  assert intent.allowed_latch
+  lkas(intent, now=100)
+  assert not intent.allowed_latch
+  lkas(intent, now=200)
+  assert intent.allowed_latch
+
+
+def test_stalk_mode_ignores_the_acc_cancel_press():
+  intent = stalk_intent()
+  lkas(intent)
+  press(intent, True, cruise_after=False)   # cancel is only reported while it is cancelling ACC
+  assert intent.allowed_latch
 
 
 def test_full_up_with_acc_off_turns_aol_off_like_the_harness():
   intent = stalk_intent()
-  press(intent, False)
+  lkas(intent)
   assert intent.allowed_latch
   intent.update(state(full_up=True))
   intent.update(state(full_up=False))
@@ -152,7 +188,7 @@ def test_full_up_with_acc_off_turns_aol_off_like_the_harness():
 
 def test_full_up_with_acc_engaged_keeps_aol():
   intent = stalk_intent()
-  press(intent, False)
+  lkas(intent)
   intent.update(state(cruise=True, full_up=True))
   intent.update(state(cruise=False, full_up=False))
   assert intent.allowed_latch
@@ -160,7 +196,7 @@ def test_full_up_with_acc_engaged_keeps_aol():
 
 def test_leaving_drive_turns_aol_off_like_the_harness():
   intent = stalk_intent()
-  press(intent, False)
+  lkas(intent)
   intent.update(state(gear=structs.CarState.GearShifter.reverse))
   assert not intent.allowed_latch
 
