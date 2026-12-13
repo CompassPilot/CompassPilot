@@ -63,11 +63,19 @@ def ordinary_axis_request_allowed(cp, state):
 class RivianStockCardIntent(AolCardIntent):
   observe_stock_engagement = True
 
-  def __init__(self, settings):
+  def __init__(self, settings, *, stalk_toggle=False):
     super().__init__(settings, explicit_latch=True, lkas_button_supported=False)
     self.cancel_held = False
     self.cancel_ticks = 0
     self.cancel_during_acc = False
+    # Stock stalk toggle: follow the Extreme harness latch rules mirrored by rivian_stock_aol.h.
+    self.stalk_toggle = stalk_toggle
+    self.driving_seen = False
+
+  def _disarm(self, reason):
+    self._record_latch_clear(reason)
+    self.allowed_latch = False
+    self._withdraw_full_engagement()
 
   def _cancel_action(self, action):
     if action == AOL_TOGGLE and self.settings.enabled:
@@ -87,7 +95,17 @@ class RivianStockCardIntent(AolCardIntent):
     # is converted into a button, and no received cancel echo can arm a session.
     state = structs.CarState(**CS.to_dict())
     state.buttonEvents = [structs.CarState.ButtonEvent(**event.to_dict()) for event in CS.buttonEvents
-                          if event.type != ButtonType.cancel]
+                          if event.type not in (ButtonType.cancel, ButtonType.altButton2)]
+    if self.stalk_toggle:
+      for event in CS.buttonEvents:
+        # Full-up stalk ends AOL only with ACC off; with ACC engaged it is the driver cancelling ACC.
+        if event.type == ButtonType.altButton2 and event.pressed and self.allowed_latch and not CS.cruiseState.enabled:
+          self._disarm('stalk_full_up')
+      in_drive = CS.gearShifter == structs.CarState.GearShifter.drive
+      if in_drive:
+        self.driving_seen = True
+      elif self.driving_seen and self.allowed_latch:
+        self._disarm('left_drive')
     for event in CS.buttonEvents:
       if event.type == ButtonType.cancel:
         if event.pressed:
@@ -178,7 +196,11 @@ class RivianHarnessCardIntent(AolCardIntent):
 def create_intent(cp, settings):
   if harness_aol.qualified(cp, marked_only=True) or harness_aol.qualified(cp):
     return RivianHarnessCardIntent(settings, harness_aol.flags(cp))
-  return RivianStockCardIntent(settings)
+  try:
+    stalk_toggle = bool(int(cp.safetyConfigs[0].safetyParam) & RivianSafetyFlags.AOL_STALK_TOGGLE)
+  except (AttributeError, TypeError, ValueError, IndexError):
+    stalk_toggle = False
+  return RivianStockCardIntent(settings, stalk_toggle=stalk_toggle)
 
 
 def retained_brake_lateral_intent(cp, cs, sm, feedback, owner, *, now_ns, producer):

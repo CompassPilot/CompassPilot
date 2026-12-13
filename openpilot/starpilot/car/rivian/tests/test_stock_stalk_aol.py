@@ -79,12 +79,14 @@ def settings():
                      cancel_actions=(AOL_TOGGLE, 0, 0))
 
 
-def state(cruise=False, cancel=None):
-  cs = structs.CarState(canValid=True, gearShifter=structs.CarState.GearShifter.drive)
+def state(cruise=False, cancel=None, full_up=None, gear=structs.CarState.GearShifter.drive):
+  cs = structs.CarState(canValid=True, gearShifter=gear)
   cs.cruiseState.available = True
   cs.cruiseState.enabled = cruise
   if cancel is not None:
     cs.buttonEvents = [structs.CarState.ButtonEvent(type=ButtonType.cancel, pressed=cancel)]
+  if full_up is not None:
+    cs.buttonEvents = [structs.CarState.ButtonEvent(type=ButtonType.altButton2, pressed=full_up)]
   return cs.as_reader()
 
 
@@ -133,3 +135,47 @@ def test_configured_long_press_keeps_its_own_action():
   assert s.cancel_actions[1] == 0
   press(intent, False, ticks=60)   # a long press runs the long action, not the short toggle
   assert not intent.allowed_latch
+
+
+def stalk_intent():
+  return RivianStockCardIntent(settings(), stalk_toggle=True)
+
+
+def test_full_up_with_acc_off_turns_aol_off_like_the_harness():
+  intent = stalk_intent()
+  press(intent, False)
+  assert intent.allowed_latch
+  intent.update(state(full_up=True))
+  intent.update(state(full_up=False))
+  assert not intent.allowed_latch
+
+
+def test_full_up_with_acc_engaged_keeps_aol():
+  intent = stalk_intent()
+  press(intent, False)
+  intent.update(state(cruise=True, full_up=True))
+  intent.update(state(cruise=False, full_up=False))
+  assert intent.allowed_latch
+
+
+def test_leaving_drive_turns_aol_off_like_the_harness():
+  intent = stalk_intent()
+  press(intent, False)
+  intent.update(state(gear=structs.CarState.GearShifter.reverse))
+  assert not intent.allowed_latch
+
+
+def test_without_the_toggle_full_up_and_reverse_keep_the_old_behaviour():
+  intent = RivianStockCardIntent(settings())
+  press(intent, False)
+  intent.update(state(full_up=True))
+  intent.update(state(gear=structs.CarState.GearShifter.reverse))
+  assert intent.allowed_latch
+
+
+def test_create_intent_follows_the_safety_param():
+  from openpilot.starpilot.car.rivian.aol import create_intent
+  cp = stock_cp()
+  assert not create_intent(cp, settings()).stalk_toggle
+  prepare(cp, stalk_toggle=True)
+  assert create_intent(cp, settings()).stalk_toggle

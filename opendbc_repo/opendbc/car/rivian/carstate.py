@@ -7,7 +7,7 @@ from opendbc.car.dashboard_speed_limit import Tracker as LimitTracker, parser_ex
 from opendbc.car.interfaces import CarStateBase, V_CRUISE_MAX
 from opendbc.car.rivian.carstate_ext import RivianLongitudinalState
 from opendbc.car.rivian.faults import TOI_FAULT_ALERT_FRAMES, get_steering_faults
-from opendbc.car.rivian.values import DBC, GEAR_MAP, RivianFlags
+from opendbc.car.rivian.values import DBC, GEAR_MAP, RivianFlags, RivianSafetyFlags
 from opendbc.car.common.conversions import Conversions as CV
 
 GearShifter = structs.CarState.GearShifter
@@ -26,6 +26,7 @@ class CarState(CarStateBase):
     super().__init__(CP)
     self.last_speed = V_CRUISE_MAX
     self.cancel_request = False
+    self.full_up_request = False
     self.base_gen1 = CP.flags == 0
     self.harness = bool(CP.flags & HARNESS_FLAGS)
     self.longitudinal_state = RivianLongitudinalState(CP)
@@ -140,10 +141,20 @@ class CarState(CarStateBase):
       ret.steerFaultPermanent = self.eac_status == 4
       # UP_1 is the same factual cancel request emitted by riviancan. Do not
       # invent MAIN/LKAS or SET/RES events from availability/cruise changes.
-      cancel = cp.vl["VDM_AdasSts"]["VDM_UserAdasRequest"] == 1
+      user_request = cp.vl["VDM_AdasSts"]["VDM_UserAdasRequest"]
+      cancel = user_request == 1
+      events = []
       if cancel != self.cancel_request:
-        ret.buttonEvents = [structs.CarState.ButtonEvent(type=structs.CarState.ButtonEvent.Type.cancel, pressed=cancel)]
+        events.append(structs.CarState.ButtonEvent(type=structs.CarState.ButtonEvent.Type.cancel, pressed=cancel))
       self.cancel_request = cancel
+      # With the stock stalk toggle, report full-up (UP_2) as the Extreme harness does, so the
+      # host AOL latch can end with it like the native latch does (rivian_stock_aol.h).
+      full_up = bool(self.CP.safetyConfigs[0].safetyParam & RivianSafetyFlags.AOL_STALK_TOGGLE) and user_request == 2
+      if full_up != self.full_up_request:
+        events.append(structs.CarState.ButtonEvent(type=structs.CarState.ButtonEvent.Type.altButton2, pressed=full_up))
+      self.full_up_request = full_up
+      if events:
+        ret.buttonEvents = events
 
     # Extreme harness: park-assist bridge buttons, set speed and blind spot, plus
     # the stalk detents when AOL or the half-up stalk preference owns them.
