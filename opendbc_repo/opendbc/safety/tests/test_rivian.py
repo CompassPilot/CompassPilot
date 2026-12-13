@@ -516,11 +516,25 @@ class TestRivianStockStalkAOLSafety(TestRivianHarnessAOLSafety):
       self.assertEqual(0, self._feed(gear=1))
       self.assertEqual(0, self._feed(gear=4))
 
-  def test_physical_gates(self):
-    for gate in ({'brake': True}, {'gas': 20}, {'gear': 3}, {'eps_state': 5}):
+  def test_arms_with_a_pedal_held_like_the_harness(self):
+    # From a stop on the brake, or on the move on the accelerator (one-pedal): the latch arms either way.
+    for pedal in ({'brake': True}, {'gas': 20}):
       self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
-      self._press(release=gate)
-      self.assertEqual(0, self._feed(), gate)
+      self._press(**pedal)
+      self.assertEqual(1, self._feed(**pedal), pedal)
+
+  def test_steering_waits_for_a_healthy_eps(self):
+    # Armed at a stop while EPS/TOI is not ready: no steering until it is, without another press.
+    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
+    self._press(eps_state=5)
+    self.assertEqual(0, self._feed(eps_state=5))
+    self.assertEqual(1, self._feed())
+
+  def test_only_in_drive(self):
+    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
+    self._press(gear=3)
+    self.assertEqual(0, self._feed(gear=3))
+    self.assertEqual(0, self._feed())
 
   def test_full_up_abandons_the_press(self):
     self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
@@ -540,12 +554,13 @@ class TestRivianStockStalkAOLSafety(TestRivianHarnessAOLSafety):
       results.append(seq)
     self.assertEqual(results[0], results[1])
 
-  def test_unjoined_grant_expires(self):
+  def test_latch_waits_for_a_later_host_request(self):
+    # Like the harness latch, the arm does not lapse while the host has not requested steering yet.
     self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
     self._press()
-    for _ in range(35):  # 10 ms per feed: past the 300 ms join deadline
-      self._feed(request=0)
-    self.assertEqual(0, self._feed())
+    for _ in range(20):
+      self.assertEqual(0, self._feed(request=0))
+    self.assertEqual(1, self._feed())
 
   def test_acc_engagement_arms_and_host_cannot_request_outside_drive(self):
     # The ordinary stock ACC path is unchanged by the toggle: identical permissions with and without it.

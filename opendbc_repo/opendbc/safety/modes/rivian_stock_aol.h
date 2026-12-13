@@ -2,11 +2,14 @@
 
 // A normal stock engagement grants one GEN1 torque session. Standby is
 // availability only; host requests cannot manufacture a physical grant.
-// With the stalk toggle configured, a short half-up stalk press and release
-// (VDM_UserAdasRequest 0 -> 1 -> 0, never full-up) made with ACC in standby is
-// a second physical grant under the same gates as an ACC engagement: Drive,
-// EPS and TOI healthy, brake and accelerator released. It opens the same
-// pending window, so a host request must still join within the grant deadline.
+// With the stalk toggle configured, a half-up stalk press and release
+// (VDM_UserAdasRequest 0 -> 1 -> 0, never full-up) made in Drive with ACC in
+// standby arms the AOL latch, as the half-up stalk does on the Extreme harness
+// (rivian_harness_aol.h): no pedal condition, so it works from a stop with the
+// brake held and on the move with the accelerator held (one-pedal driving).
+// The latch only allows steering while rivian_aol_permission() sees Drive,
+// ACC available and EPS/TOI healthy, and every existing disarm still clears it
+// (leaving Drive, EPS shutdown, ACC unavailable, RX/heartbeat loss).
 static bool rivian_aol_enabled = false;
 static bool rivian_aol_stalk_toggle = false;
 static bool rivian_aol_stalk_press = false;
@@ -129,10 +132,9 @@ static void rivian_aol_observe(const CANPacket_t *msg) {
         // Only a press made with ACC in standby: with ACC engaged UP_1 is the driver cancelling ACC.
         rivian_aol_stalk_press = rivian_aol_feature == 0U;
       } else if ((user_request == 0U) && (rivian_aol_prev_user_request == 1U)) {
-        if (rivian_aol_stalk_press && !rivian_aol_token && (rivian_aol_feature == 0U) && rivian_aol_physical_gates()) {
+        if (rivian_aol_stalk_press && !rivian_aol_token && (rivian_aol_feature == 0U) && rivian_aol_drive) {
           rivian_aol_token = true;
-          rivian_aol_pending = true;
-          rivian_aol_grant_ts = microsecond_timer_get();
+          rivian_aol_pending = false;
         }
         rivian_aol_stalk_press = false;
       } else if (user_request != 1U) {
