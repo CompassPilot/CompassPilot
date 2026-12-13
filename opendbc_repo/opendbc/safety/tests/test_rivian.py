@@ -545,14 +545,13 @@ class TestRivianStockStalkAOLSafety(TestRivianHarnessAOLSafety):
     self._feed(request=0)
     self.assertEqual(0, self._feed())
 
-  def test_a_press_made_with_acc_engaged_adds_nothing(self):
-    # With ACC engaged UP_1 is the driver cancelling ACC: the toggle must behave exactly like no toggle.
-    results = []
-    for flags in (0, RivianSafetyFlags.AOL_STALK_TOGGLE):
-      self._hooks(flags)
-      seq = [self._feed(feature=1), self._feed(feature=1, user_request=1), self._feed(feature=0), self._feed(), self._feed()]
-      results.append(seq)
-    self.assertEqual(results[0], results[1])
+  def test_a_press_made_with_acc_engaged_keeps_aol(self):
+    # With ACC engaged UP_1 is the driver cancelling ACC: the latch ACC armed stays, as on the harness.
+    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
+    self.assertEqual(1, self._feed(feature=1))
+    self.assertEqual(1, self._feed(feature=1, user_request=1))
+    self.assertEqual(1, self._feed(feature=0))
+    self.assertEqual(1, self._feed())
 
   def test_latch_waits_for_a_later_host_request(self):
     # Like the harness latch, the arm does not lapse while the host has not requested steering yet.
@@ -563,12 +562,55 @@ class TestRivianStockStalkAOLSafety(TestRivianHarnessAOLSafety):
     self.assertEqual(1, self._feed())
 
   def test_acc_engagement_arms_and_host_cannot_request_outside_drive(self):
-    # The ordinary stock ACC path is unchanged by the toggle: identical permissions with and without it.
-    results = []
-    for flags in (0, RivianSafetyFlags.AOL_STALK_TOGGLE):
+    # Without the toggle the ordinary stock ACC path is unchanged (its grant needs controls_allowed and
+    # released pedals, which this feed never produces); with it, ACC arms like the harness.
+    expected = {0: [0, 0, 0, 0, 0, 0], int(RivianSafetyFlags.AOL_STALK_TOGGLE): [1, 1, 1, 1, 0, 0]}
+    for flags, seq in expected.items():
       self.assertEqual(0, self._hooks(flags))
-      results.append([self._feed(feature=1) for _ in range(3)] + [self._feed(feature=0), self._feed(gear=1), self._feed(gear=4)])
-    self.assertEqual(results[0], results[1])
+      got = [self._feed(feature=1) for _ in range(3)] + [self._feed(feature=0), self._feed(gear=1), self._feed(gear=4)]
+      self.assertEqual(seq, got, flags)
+
+  def test_acc_engagement_arms_with_a_pedal_held_like_the_harness(self):
+    # Route 00000002--147c38f0a7 37.9 s / 252.1 s: ACC engaged with the accelerator held (one-pedal).
+    for pedal in ({'gas': 20}, {}):
+      self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
+      self.assertEqual(0, self._feed(request=0, **pedal))
+      self.assertEqual(1, self._feed(feature=1, **pedal), pedal)
+      # ACC ending keeps the latch, as on the harness.
+      self.assertEqual(1, self._feed(feature=0, **pedal))
+
+  def test_full_up_with_acc_off_disarms_after_the_host_stops(self):
+    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
+    self._press()
+    self.assertEqual(1, self._feed())
+    # The host is still steering on the first full-up frames: keep them, then end on its withdrawal.
+    self.assertEqual(1, self._feed(user_request=2))
+    self.assertEqual(0, self._feed(user_request=2, request=0))
+    self.assertEqual(0, self._feed())
+
+  def test_full_up_grace_is_bounded(self):
+    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
+    self._press()
+    self.assertEqual(1, self._feed())
+    self.assertEqual(1, self._feed(user_request=2))
+    for _ in range(20):  # 10 ms per feed
+      self._feed(user_request=2)
+    self.assertEqual(0, self._feed(user_request=2))
+
+  def test_full_up_with_acc_engaged_only_cancels_acc(self):
+    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
+    self.assertEqual(1, [self._feed(feature=1) for _ in range(2)][-1])
+    self.assertEqual(1, self._feed(feature=1, user_request=2))
+    self.assertEqual(1, self._feed(feature=0, user_request=2))
+    self.assertEqual(1, self._feed(feature=0))
+
+  def test_leaving_drive_disarms(self):
+    for gear in (2, 3):  # reverse, neutral
+      self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
+      self._press()
+      self.assertEqual(1, self._feed())
+      self.assertEqual(0, self._feed(gear=gear))
+      self.assertEqual(0, self._feed(gear=4))
 
   # Harness-only behaviors that do not apply to the stock profile.
   def test_drive_startup_arms_latch(self):
