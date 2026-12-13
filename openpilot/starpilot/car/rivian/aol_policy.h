@@ -5,8 +5,10 @@
 inline bool rivian_aol_param(uint16_t param) {
   // Body style (R1T = 64) never changes the admitted configuration.
   const uint16_t profile = param & ~uint16_t{64U};
-  // Base GEN1 stock profile: ordinary torque, or DEBUG longitudinal.
-  if ((profile == 0U) || (profile == 1U)) {
+  // Base GEN1 stock profile: ordinary torque, or DEBUG longitudinal, optionally
+  // with the half-up stalk toggle (16).
+  const uint16_t stock = profile & ~uint16_t{16U};
+  if ((stock == 0U) || (stock == 1U)) {
     return true;
   }
   // Extreme harness profile: AOL lateral (4) plus angle (2), longitudinal (1),
