@@ -2,7 +2,15 @@
 
 // A normal stock engagement grants one GEN1 torque session. Standby is
 // availability only; host requests cannot manufacture a physical grant.
+// With the stalk toggle configured, a short half-up stalk press and release
+// (VDM_UserAdasRequest 0 -> 1 -> 0, never full-up) made with ACC in standby is
+// a second physical grant under the same gates as an ACC engagement: Drive,
+// EPS and TOI healthy, brake and accelerator released. It opens the same
+// pending window, so a host request must still join within the grant deadline.
 static bool rivian_aol_enabled = false;
+static bool rivian_aol_stalk_toggle = false;
+static bool rivian_aol_stalk_press = false;
+static uint8_t rivian_aol_prev_user_request = 0U;
 static bool rivian_aol_longitudinal = false;
 static bool rivian_aol_token = false;
 static bool rivian_aol_session = false;
@@ -30,6 +38,13 @@ static void rivian_aol_reset(void) {
   rivian_aol_toi_ok = false;
   rivian_aol_feature = 0U;
   rivian_aol_grant_ts = 0U;
+  rivian_aol_stalk_toggle = false;
+  rivian_aol_stalk_press = false;
+  rivian_aol_prev_user_request = 0U;
+}
+
+static bool rivian_aol_physical_gates(void) {
+  return rivian_aol_drive && !brake_pressed && !gas_pressed && rivian_aol_eps_ok && rivian_aol_toi_ok;
 }
 
 static void rivian_aol_request(uint8_t mask) {
@@ -97,8 +112,7 @@ static void rivian_aol_observe(const CANPacket_t *msg) {
     }
     if (msg_matches(msg, 0x100U, 2U)) {
       const uint8_t feature = msg->data[2] >> 5U;
-      if ((feature == 1U) && (rivian_aol_feature != 1U) && controls_allowed && rivian_aol_drive &&
-          !brake_pressed && !gas_pressed && rivian_aol_eps_ok && rivian_aol_toi_ok) {
+      if ((feature == 1U) && (rivian_aol_feature != 1U) && controls_allowed && rivian_aol_physical_gates()) {
         rivian_aol_token = true;
         rivian_aol_pending = true;
         rivian_aol_grant_ts = microsecond_timer_get();
@@ -108,6 +122,25 @@ static void rivian_aol_observe(const CANPacket_t *msg) {
       if (!acc_main_on) {
         rivian_aol_clear();
       }
+    }
+    if (rivian_aol_stalk_toggle && msg_matches(msg, 0x162U, 0U)) {
+      const uint8_t user_request = msg->data[7] & 0x7U;
+      if ((user_request == 1U) && (rivian_aol_prev_user_request == 0U)) {
+        // Only a press made with ACC in standby: with ACC engaged UP_1 is the driver cancelling ACC.
+        rivian_aol_stalk_press = rivian_aol_feature == 0U;
+      } else if ((user_request == 0U) && (rivian_aol_prev_user_request == 1U)) {
+        if (rivian_aol_stalk_press && !rivian_aol_token && (rivian_aol_feature == 0U) && rivian_aol_physical_gates()) {
+          rivian_aol_token = true;
+          rivian_aol_pending = true;
+          rivian_aol_grant_ts = microsecond_timer_get();
+        }
+        rivian_aol_stalk_press = false;
+      } else if (user_request != 1U) {
+        // Full-up (UP_2) or anything unexpected abandons the press.
+        rivian_aol_stalk_press = false;
+      } else {
+      }
+      rivian_aol_prev_user_request = user_request;
     }
   }
 }

@@ -57,5 +57,8 @@ def read_startup(params, *, enabled: bool) -> dict:
     'rivian_aol_startup': _int(params, 'AOLStartupBehavior', 0, (0, 1)) == 0,
     # The Extreme harness reports the half-up stalk detent as the LKAS button.
     'rivian_stalk_aol_toggle': aol and lkas_action == AOL_TOGGLE,
+    # Stock harness: the half-up detent arrives as the cancel button, so a short cancel press set to
+    # toggle AOL also lets the panda grant AOL steering from that press with ACC off.
+    'rivian_stock_stalk_toggle': aol and _int(params, 'CancelButtonControl', 0, range(15)) == AOL_TOGGLE,
     'rivian_stalk_controls': aol or lkas_action != 0,
   }

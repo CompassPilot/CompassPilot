@@ -283,8 +283,9 @@ static safety_config rivian_init(uint16_t param) {
   rivian_r1t = GET_FLAG(param, RIVIAN_PARAM_R1T);
   const bool harness_aol_requested = GET_FLAG(param, RIVIAN_PARAM_AOL_LATERAL);
   // The base GEN1 stock profile admits only the ordinary torque (and DEBUG
-  // longitudinal) configuration of either body style.
-  const uint16_t stock_param = param & ~RIVIAN_PARAM_R1T;
+  // longitudinal) configuration of either body style, optionally with the
+  // half-up stalk toggle. Any harness bit (e.g. AOL_LATERAL) excludes it.
+  const uint16_t stock_param = param & ~(RIVIAN_PARAM_R1T | RIVIAN_PARAM_AOL_STALK_TOGGLE);
   bool aol_param_supported = stock_param == 0U;
   bool rivian_longitudinal = false;
 
@@ -302,6 +303,7 @@ static safety_config rivian_init(uint16_t param) {
 #endif
   const bool aol_experience = (unsigned int)alternative_experience == 32U;
   rivian_aol_enabled = aol_experience && aol_param_supported;
+  rivian_aol_stalk_toggle = rivian_aol_enabled && GET_FLAG(param, RIVIAN_PARAM_AOL_STALK_TOGGLE);
 
   rivian_harness_aol_enabled = aol_experience && params_known && harness_aol_requested;
   rivian_harness_aol_longitudinal = rivian_longitudinal;
@@ -333,7 +335,7 @@ static safety_config rivian_init(uint16_t param) {
 
   // Ordinary upstream RX catalog remains exactly five rows. Native AOL and the
   // angle channel also require EPAS status; the harness AOL latch needs the stalk.
-  if (rivian_harness_aol_enabled) {
+  if (rivian_harness_aol_enabled || rivian_aol_stalk_toggle) {
   } else if (rivian_aol_enabled || rivian_angle_control) {
     ret.rx_checks_len -= 1;
   } else {

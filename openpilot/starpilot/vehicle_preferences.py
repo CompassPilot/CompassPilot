@@ -74,6 +74,7 @@ class VehicleStartupPreferences:
   rivian_aol_startup: bool = field(default=True, kw_only=True)
   rivian_stalk_aol_toggle: bool = field(default=False, kw_only=True)
   rivian_stalk_controls: bool = field(default=False, kw_only=True)
+  rivian_stock_stalk_toggle: bool = field(default=False, kw_only=True)
 
   @classmethod
   def read(cls, params, *, enabled: bool):
@@ -300,6 +301,8 @@ class VehicleStartupPreferences:
     from opendbc.car.rivian.harness_aol import prepare as prepare_rivian_harness
     prepare_rivian_harness(cp, brake_remains_active=self.rivian_aol_brake_remains_active,
                            stalk_toggle=self.rivian_stalk_aol_toggle, startup_enabled=self.rivian_aol_startup)
+    from opendbc.car.rivian.stock_aol import prepare as prepare_rivian_stock
+    prepare_rivian_stock(cp, stalk_toggle=self.rivian_stock_stalk_toggle)
 
   def finalize(self, cp) -> None:
     from opendbc.car.volkswagen.meb_modes import prepare_stock as prepare_meb_stock

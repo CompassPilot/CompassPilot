@@ -483,6 +483,111 @@ class TestRivianHarnessAOLSafety(unittest.TestCase):
     self.assertEqual(0, self._feed(eps_state=1, request=0))
 
 
+class TestRivianStockStalkAOLSafety(TestRivianHarnessAOLSafety):
+  """Stock comma harness (R1S/R1T base GEN1): the half-up stalk toggle grants AOL like an ACC engagement."""
+
+  BASE_FLAGS = 0
+
+  def _press(self, during=None, release=None, **kwargs):
+    # VDM_UserAdasRequest 0 -> 1 -> 0, ACC in standby unless overridden.
+    self._feed(request=0, **kwargs)
+    self._feed(user_request=1, request=0, **{**kwargs, **(during or {})})
+    return self._feed(request=0, **{**kwargs, **(release or {})})
+
+  def test_requires_aol_experience_and_known_params(self):
+    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE, alternative=0))
+    self._press()
+    self.assertEqual(0, self._feed())
+
+  def test_without_the_toggle_a_standby_press_grants_nothing(self):
+    self.assertEqual(0, self._hooks())
+    self._press()
+    for _ in range(3):
+      self.assertEqual(0, self._feed())
+
+  def test_short_press_in_standby_grants_like_an_engagement(self):
+    for flags in (RivianSafetyFlags.AOL_STALK_TOGGLE, RivianSafetyFlags.AOL_STALK_TOGGLE | RivianSafetyFlags.R1T):
+      self.assertEqual(0, self._hooks(flags))
+      self.assertEqual(0, self._feed())
+      self._press()
+      self.assertEqual(1, self._feed())
+      self.assertEqual(1, self._feed())
+      # Leaving Drive still clears it, and a fresh press is needed afterwards.
+      self.assertEqual(0, self._feed(gear=1))
+      self.assertEqual(0, self._feed(gear=4))
+
+  def test_physical_gates(self):
+    for gate in ({'brake': True}, {'gas': 20}, {'gear': 3}, {'eps_state': 5}):
+      self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
+      self._press(release=gate)
+      self.assertEqual(0, self._feed(), gate)
+
+  def test_full_up_abandons_the_press(self):
+    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
+    self._feed(request=0)
+    self._feed(user_request=1, request=0)
+    self._feed(user_request=2, request=0)
+    self._feed(user_request=1, request=0)
+    self._feed(request=0)
+    self.assertEqual(0, self._feed())
+
+  def test_a_press_made_with_acc_engaged_adds_nothing(self):
+    # With ACC engaged UP_1 is the driver cancelling ACC: the toggle must behave exactly like no toggle.
+    results = []
+    for flags in (0, RivianSafetyFlags.AOL_STALK_TOGGLE):
+      self._hooks(flags)
+      seq = [self._feed(feature=1), self._feed(feature=1, user_request=1), self._feed(feature=0), self._feed(), self._feed()]
+      results.append(seq)
+    self.assertEqual(results[0], results[1])
+
+  def test_unjoined_grant_expires(self):
+    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
+    self._press()
+    for _ in range(35):  # 10 ms per feed: past the 300 ms join deadline
+      self._feed(request=0)
+    self.assertEqual(0, self._feed())
+
+  def test_acc_engagement_arms_and_host_cannot_request_outside_drive(self):
+    # The ordinary stock ACC path is unchanged by the toggle: identical permissions with and without it.
+    results = []
+    for flags in (0, RivianSafetyFlags.AOL_STALK_TOGGLE):
+      self.assertEqual(0, self._hooks(flags))
+      results.append([self._feed(feature=1) for _ in range(3)] + [self._feed(feature=0), self._feed(gear=1), self._feed(gear=4)])
+    self.assertEqual(results[0], results[1])
+
+  # Harness-only behaviors that do not apply to the stock profile.
+  def test_drive_startup_arms_latch(self):
+    pass
+
+  def test_brake_behavior(self):
+    pass
+
+  def test_full_up_stalk_and_acm_unavailable_disarm(self):
+    pass
+
+  def test_gas_keeps_longitudinal_axis_but_blocks_accel(self):
+    pass
+
+  def test_full_up_stalk_with_acc_engaged_only_cancels_acc(self):
+    pass
+
+  def test_stalk_aol_off_keeps_inflight_steering_until_host_stops(self):
+    pass
+
+  def test_stalk_aol_off_grace_is_bounded(self):
+    pass
+
+  def test_non_stalk_disarms_stay_immediate_while_steering(self):
+    pass
+
+  def test_eps_shutdown_disarms(self):
+    self.assertEqual(0, self._hooks(RivianSafetyFlags.AOL_STALK_TOGGLE))
+    self._press()
+    self.assertEqual(1, self._feed())
+    self.assertEqual(0, self._feed(eps_state=4, request=0))
+    self.assertEqual(0, self._feed(eps_state=1))
+
+
 class TestRivianIgnition(common.SafetyTestBase):
   DBC = "rivian_primary_actuator"
   SAFETY_MODEL = None

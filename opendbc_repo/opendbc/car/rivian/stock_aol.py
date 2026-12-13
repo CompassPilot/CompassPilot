@@ -10,10 +10,23 @@ def qualified(cp, *, marked_only=False):
       not (cp.passive or cp.notCar or cp.dashcamOnly) and isinstance(cp.radarUnavailable, bool) and
       cp.fingerprintSource != structs.CarParams.FingerprintSource.fixed and
       len(cp.safetyConfigs) == 1 and cp.safetyConfigs[0].safetyModel == structs.CarParams.SafetyModel.rivian and
-      cp.safetyConfigs[0].safetyParam == (int(cp.openpilotLongitudinalControl) | body) and
+      int(cp.safetyConfigs[0].safetyParam) & ~int(RivianSafetyFlags.AOL_STALK_TOGGLE) == (int(cp.openpilotLongitudinalControl) | body) and
       cp.alternativeExperience in ((32,) if marked_only else (0, 32)))
   except (AttributeError, TypeError, ValueError, IndexError):
     return False
+
+
+def prepare(cp, *, stalk_toggle: bool) -> None:
+  """Select the stock-harness half-up stalk grant at vehicle startup (see rivian_stock_aol.h)."""
+  try:
+    if not qualified(cp):
+      return
+    param = int(cp.safetyConfigs[0].safetyParam) & ~int(RivianSafetyFlags.AOL_STALK_TOGGLE)
+    if stalk_toggle:
+      param |= int(RivianSafetyFlags.AOL_STALK_TOGGLE)
+    cp.safetyConfigs[0].safetyParam = param
+  except (AttributeError, TypeError, ValueError, IndexError):
+    return
 
 
 def temporary_restriction(cp, state):

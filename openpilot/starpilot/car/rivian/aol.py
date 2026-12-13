@@ -39,7 +39,8 @@ def native_profile_supported(model, param):
   if model != int(structs.CarParams.SafetyModel.rivian):
     return False
   profile = int(param) & ~int(RivianSafetyFlags.R1T)
-  return profile in (0, 1) or bool(profile & RivianSafetyFlags.AOL_LATERAL) and profile & ~63 == 0
+  stock = profile & ~int(RivianSafetyFlags.AOL_STALK_TOGGLE)
+  return stock in (0, 1) or bool(profile & RivianSafetyFlags.AOL_LATERAL) and profile & ~63 == 0
 
 
 def native_accepts_cp(cp, model, param):
@@ -66,6 +67,7 @@ class RivianStockCardIntent(AolCardIntent):
     super().__init__(settings, explicit_latch=True, lkas_button_supported=False)
     self.cancel_held = False
     self.cancel_ticks = 0
+    self.cancel_during_acc = False
 
   def _cancel_action(self, action):
     if action == AOL_TOGGLE and self.settings.enabled:
@@ -90,20 +92,27 @@ class RivianStockCardIntent(AolCardIntent):
       if event.type == ButtonType.cancel:
         if event.pressed:
           self.cancel_held, self.cancel_ticks = True, 0
+          # With ACC engaged the half-up press is the driver cancelling ACC: like the R1T harness, it
+          # ends ACC and keeps AOL instead of running the configured toggle.
+          self.cancel_during_acc = bool(CS.cruiseState.enabled) and any(self.settings.cancel_actions)
           if not any(self.settings.cancel_actions):
             self._record_latch_clear('physical_cancel')
             self.allowed_latch = False
             self._withdraw_full_engagement()
         elif self.cancel_held:
-          if 0 < self.cancel_ticks < CRUISE_LONG_PRESS:
+          if 0 < self.cancel_ticks < CRUISE_LONG_PRESS and not self.cancel_during_acc:
             self._cancel_action(self.settings.cancel_actions[0])
           self.cancel_held, self.cancel_ticks = False, 0
+          self.cancel_during_acc = False
     if not CS.canValid or CS.canTimeout:
       self.cancel_held, self.cancel_ticks = False, 0
+      self.cancel_during_acc = False
     super().update(state.as_reader(), **kwargs)
     if self.cancel_held:
       self.cancel_ticks += 1
-      if self.cancel_ticks == CRUISE_LONG_PRESS:
+      if self.cancel_during_acc:
+        pass
+      elif self.cancel_ticks == CRUISE_LONG_PRESS:
         self._cancel_action(self.settings.cancel_actions[1])
       elif self.cancel_ticks == CRUISE_LONG_PRESS * 5:
         self._cancel_action(self.settings.cancel_actions[2])
