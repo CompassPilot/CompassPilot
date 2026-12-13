@@ -100,7 +100,10 @@ class RivianStockCardIntent(AolCardIntent):
             self.allowed_latch = False
             self._withdraw_full_engagement()
         elif self.cancel_held:
-          if 0 < self.cancel_ticks < CRUISE_LONG_PRESS and not self.cancel_during_acc:
+          # The half-up stalk is momentary: with no long-press actions set, a press of any length is the
+          # short action, as the half-up LKAS press is on the Extreme harness.
+          short = 0 < self.cancel_ticks < CRUISE_LONG_PRESS or (self.cancel_ticks > 0 and not any(self.settings.cancel_actions[1:]))
+          if short and not self.cancel_during_acc:
             self._cancel_action(self.settings.cancel_actions[0])
           self.cancel_held, self.cancel_ticks = False, 0
           self.cancel_during_acc = False

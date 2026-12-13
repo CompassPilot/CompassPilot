@@ -88,10 +88,10 @@ def state(cruise=False, cancel=None):
   return cs.as_reader()
 
 
-def press(intent, cruise_at_press, cruise_after=None):
+def press(intent, cruise_at_press, cruise_after=None, ticks=5):
   cruise_after = cruise_at_press if cruise_after is None else cruise_after
   intent.update(state(cruise_at_press, cancel=True))
-  for _ in range(5):
+  for _ in range(ticks):
     intent.update(state(cruise_after))
   intent.update(state(cruise_after, cancel=False))
 
@@ -112,4 +112,24 @@ def test_press_with_acc_engaged_only_cancels_acc():
   press(intent, True, cruise_after=False)   # the truck ends ACC on this press
   assert intent.allowed_latch
   press(intent, False)                      # the next standby press is a toggle again
+  assert not intent.allowed_latch
+
+
+@pytest.mark.parametrize('ticks', [5, 60, 300])
+def test_any_press_length_toggles_without_long_press_actions(ticks):
+  # Like the half-up LKAS press on the Extreme harness, holding the stalk longer still toggles AOL.
+  intent = RivianStockCardIntent(settings())
+  press(intent, False, ticks=ticks)
+  assert intent.allowed_latch
+  press(intent, False, ticks=ticks)
+  assert not intent.allowed_latch
+
+
+def test_configured_long_press_keeps_its_own_action():
+  from openpilot.starpilot.aol.intent import PAUSE_LATERAL
+  s = settings()
+  intent = RivianStockCardIntent(AolSettings(enabled=True, pause_brake_mps=0.0, lkas_action=0, main_action=0,
+                                             distance_actions=(0, 0, 0), cancel_actions=(AOL_TOGGLE, PAUSE_LATERAL, 0)))
+  assert s.cancel_actions[1] == 0
+  press(intent, False, ticks=60)   # a long press runs the long action, not the short toggle
   assert not intent.allowed_latch
