@@ -3,7 +3,7 @@ import math
 
 from opendbc.can import CANParser
 from opendbc.car import Bus, structs
-from opendbc.car.dashboard_speed_limit import Tracker as LimitTracker, parser_expiry, rivian_sign
+from opendbc.car.dashboard_speed_limit import Status as DashboardStatus, Tracker as LimitTracker, parser_expiry, rivian_sign
 from opendbc.car.interfaces import CarStateBase, V_CRUISE_MAX
 from opendbc.car.rivian.carstate_ext import RivianLongitudinalState
 from opendbc.car.rivian.faults import TOI_FAULT_ALERT_FRAMES, get_steering_faults
@@ -13,6 +13,8 @@ from opendbc.car.common.conversions import Conversions as CV
 GearShifter = structs.CarState.GearShifter
 
 HARNESS_FLAGS = RivianFlags.ANGLE_HARNESS | RivianFlags.LONGITUDINAL_HARNESS
+# A held camera sign covers about two miles of road (US highway signs repeat every 1-2 miles).
+SIGN_HOLD_M = 3000.0
 
 
 def get_cruise_available(flags: int, acm_feature_status: int) -> bool:
@@ -33,6 +35,9 @@ class CarState(CarStateBase):
     # ACM traffic-sign recognition reaches the comma on the harness bus; SLC reads
     # it as its Dashboard source.
     self.dashboard_limit = LimitTracker() if CP.flags & RivianFlags.LONGITUDINAL_HARNESS else None
+    self._sign_hold_mps = 0.0
+    self._sign_hold_m = 0.0
+    self._sign_hold_ns = 0
     # Selected at startup by the vehicle preferences owner: AOL and/or the
     # half-up stalk preference map the stalk detents to button events.
     self.stalk_controls_enabled = False
@@ -163,7 +168,7 @@ class CarState(CarStateBase):
     if self.harness:
       self.longitudinal_state.update(ret, can_parsers, self.stalk_controls_enabled)
     if self.dashboard_limit is not None:
-      self.update_dashboard_limit(cp_adas)
+      self.update_dashboard_limit(cp_adas, ret.vEgo)
 
     # Messages needed by carcontroller
     self.acm_lka_hba_cmd = copy.copy(cp_cam.vl["ACM_lkaHbaCmd"])
@@ -175,16 +180,39 @@ class CarState(CarStateBase):
 
     return ret
 
-  def update_dashboard_limit(self, cp_adas) -> None:
+  def update_dashboard_limit(self, cp_adas, v_ego: float = 0.0) -> None:
     tracker = self.dashboard_limit
     if tracker is None:
       return
     timestamp, expiry = parser_expiry(cp_adas, "ACM_tsrCmd", "ACM_tsrSpdDisClsMain")
     if timestamp > tracker.observation.observed_ns:
       tsr = cp_adas.vl["ACM_tsrCmd"]
-      status, speed_mps = rivian_sign(int(tsr["ACM_tsrSpdDisClsMain"]), int(tsr["ACM_tsrStatus"]),
-                                      cp_adas.vl["Cluster"]["Cluster_Unit"] == 0)
+      code = int(tsr["ACM_tsrSpdDisClsMain"])
+      status, speed_mps = rivian_sign(code, int(tsr["ACM_tsrStatus"]), cp_adas.vl["Cluster"]["Cluster_Unit"] == 0)
+      status, speed_mps = self._hold_sign(timestamp, code, status, speed_mps, v_ego)
       tracker.update(timestamp, status, speed_mps, valid_until_ns=expiry)
+
+  def _hold_sign(self, timestamp: int, code: int, status, speed_mps: float, v_ego: float):
+    """Keep the last recognized sign after the ACM stops reporting it.
+
+    ACM_tsrCmd reports a sign for ~20 s, then 0 (no recognition), while other cars'
+    dashboards keep showing the limit. SLC follows the source with the newest number
+    and hands nothing over when it goes quiet, so on 2026-12-16 (route 00000082) the
+    sign dropped out and SLC had no limit, or a later map number took over. Hold the
+    sign (same number, so SLC never sees it as new) until another sign, an
+    end-of-restriction (253), a TSR fault, or SIGN_HOLD_M of travel.
+    """
+    if self._sign_hold_ns and timestamp > self._sign_hold_ns and math.isfinite(v_ego) and v_ego > 0:
+      self._sign_hold_m += v_ego * (timestamp - self._sign_hold_ns) * 1e-9
+    self._sign_hold_ns = timestamp
+    if status == DashboardStatus.VALID:
+      self._sign_hold_mps, self._sign_hold_m = speed_mps, 0.0
+      return status, speed_mps
+    if status == DashboardStatus.ABSENT and code == 0 and self._sign_hold_mps > 0 and self._sign_hold_m < SIGN_HOLD_M:
+      return DashboardStatus.VALID, self._sign_hold_mps
+    if status != DashboardStatus.UNKNOWN or self._sign_hold_m >= SIGN_HOLD_M:
+      self._sign_hold_mps = 0.0
+    return status, speed_mps
 
   def set_cruise_speed(self, speed: float) -> float:
     return self.longitudinal_state.set_cruise_speed(speed)
