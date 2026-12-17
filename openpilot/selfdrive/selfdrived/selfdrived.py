@@ -2369,7 +2369,12 @@ class SelfdriveD:
     # Retain only its already granted LAT; all proof, health and LONG withdrawal gates remain.
     # The exact vehicle policies and all proof/health checks above remain required.
     from openpilot.starpilot.car.tesla.aol import native_long_withdrawal_supported as tesla_long_withdrawal_supported
+    # Rivian (harness and stock AOL): the panda drops LONG on the brake before Card's
+    # carState shows it, with health still reporting controls allowed (route
+    # 00000082--748a4faf11 4050.2 s: brake in carState 7 ms after the LONG drop).
+    from openpilot.starpilot.car.rivian.aol import marked as rivian_aol_marked
     return bool(ordinary_ford or honda_aol_qualified(self.CP, marked_only=True) or
+                self.CP.brand == 'rivian' and rivian_aol_marked(self.CP) or
                 self.CP.brand == 'tesla' and tesla_long_withdrawal_supported(self.CP, CS) or
                 gm_native_accepts_cp(self.CP, native.safetyModel, native.safetyParam) or
                 early_native_long_withdrawal_supported(self.CP) or
