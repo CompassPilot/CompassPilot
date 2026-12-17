@@ -159,3 +159,72 @@ def test_engage_on_a_rivian_sign_limit_uses_cards_matching_packet(owner, with_pa
   result = slc.update(card, _cs(speed_mph=48), NOW, push)
   # Without Card's own matching packet a dashboard presentation never sets SET.
   assert (_mph(result) == 60) if with_packet else (result is None and pushed == [])
+
+
+# Route 00000082--748a4faf11 (2026-12-16): testing's SLC follows the source with the newest number and hands
+# nothing over when it goes quiet. With no source on screen, engagement used a 40 sign accepted 14 minutes
+# earlier and pulled SET to 47 at 71 mph on a 55 road (map). And a limit on screen lost to an older acceptance.
+from openpilot.starpilot.car.rivian.slc_set_speed import ENGAGE_ACCEPTED_MAX_AGE_NS  # noqa: E402
+from openpilot.starpilot.speed_limits import speed_domain as sd  # noqa: E402
+from openpilot.starpilot.speed_limits.selection import Source  # noqa: E402
+
+
+def _settings(offset_mph=10.0, slots=(Source.MAP, Source.DASHBOARD, None)):
+  return SimpleNamespace(offsets=sd.OffsetSchedule((sd.OffsetBand(0.0, None, offset_mph * MPH),)), selection=SimpleNamespace(slots=slots))
+
+
+def _with_reading(state_reader, source, mph):
+  msg = messaging.new_message('slcState')
+  msg.slcState = state_reader.as_builder()
+  rows = msg.slcState.init('sourceReadings', 1)
+  rows[0].source, rows[0].observationKind, rows[0].enabled, rows[0].speedLimit = source, 'valid', True, mph * MPH
+  return msg.as_reader().slcState
+
+
+def _card_with(sm, settings):
+  card = _card(sm)
+  card.slc_configuration = (True, settings)
+  return card
+
+
+def test_stale_acceptance_never_sets_set_and_the_current_map_reading_does(owner):
+  slc, pushed, push = owner
+  now = 500_000_000_000
+  stale = now - ENGAGE_ACCEPTED_MAX_AGE_NS - 1
+  sm = _SM(); sm.publish(_with_reading(_state(now, accepted_mph=40, accepted_ns=stale, offset_mph=7), 'map', 55), now)
+  assert _mph(slc.update(_card_with(sm, _settings(10.0)), _cs(speed_mph=71), now, push)) == 65
+
+
+def test_stale_acceptance_without_a_reading_leaves_set_at_the_engagement_speed(owner):
+  slc, pushed, push = owner
+  now = 500_000_000_000
+  stale = now - ENGAGE_ACCEPTED_MAX_AGE_NS - 1
+  sm = _SM(); sm.publish(_state(now, accepted_mph=40, accepted_ns=stale, offset_mph=7), now)
+  assert slc.update(_card_with(sm, _settings()), _cs(speed_mph=71), now, push) is None and pushed == []
+
+
+def test_recent_acceptance_still_covers_a_short_gap(owner):
+  slc, pushed, push = owner
+  sm = _SM(); sm.publish(_with_reading(_state(NOW, accepted_mph=55, accepted_ns=NOW - 30_000_000_000, offset_mph=10), 'map', 45), NOW)
+  assert _mph(slc.update(_card_with(sm, _settings()), _cs(speed_mph=48), NOW, push)) == 65
+
+
+def test_the_limit_on_screen_beats_an_earlier_different_acceptance(owner):
+  # Screen: 45 (+7 = 52). Accepted earlier this drive: 40 (+7 = 47). Engaging must not pick 47.
+  slc, pushed, push = owner
+  sm = _SM(); sm.publish(_state(NOW, accepted_mph=40, accepted_ns=NOW - 10_000_000_000, live_mph=45, offset_mph=7), NOW)
+  assert _mph(slc.update(_card_with(sm, _settings(7.0)), _cs(speed_mph=40), NOW, push)) == 52
+
+
+def test_dashboard_reading_fallback_needs_cards_own_current_packet(owner):
+  from opendbc.car.dashboard_speed_limit import Observation, Status
+  slc, pushed, push = owner
+  sm = _SM(); sm.publish(_state(NOW), NOW)
+  card = _card_with(sm, _settings(5.0, slots=(Source.DASHBOARD, Source.MAP, None)))
+  card.CI = SimpleNamespace(CS=SimpleNamespace(dashboard_limit=SimpleNamespace(
+    observation=Observation(Status.VALID, 45 * MPH, NOW - 50_000_000, NOW + 950_000_000, 2))))
+  assert _mph(slc.update(card, _cs(speed_mph=40), NOW, push)) == 50
+  # An expired packet is not a current reading.
+  slc2, pushed2 = RivianSlcSetSpeed(), []
+  card.CI.CS.dashboard_limit.observation = Observation(Status.VALID, 45 * MPH, NOW - 2_000_000_000, NOW - 1_000_000_000, 2)
+  assert slc2.update(card, _cs(speed_mph=40), NOW, pushed2.append) is None and pushed2 == []
