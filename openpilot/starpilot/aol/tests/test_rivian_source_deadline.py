@@ -252,3 +252,45 @@ def test_expired_lateral_only_source_still_ends_on_a_real_disable(fault):
                                  long_allowed=False, **changes)
     assert not axis.lateralActive and not command.latActive
     assert sd.aol_fault_reason != 'availabilityPause'
+
+
+# Route 00000082--748a4faf11 at 4050.2 s (2026-12-16): ACC + AOL engaged at 55 mph,
+# the driver pressed the brake. The panda withdrew LONG (requested, not allowed)
+# with LAT still granted and its health still reporting controlsAllowed; Card's
+# carState showed the brake 7 ms later. The Rivian was not among the vehicle
+# policies whose native LONG mask may precede the parsed pedal edge, so the LONG
+# drop counted as lost permission: TAKE CONTROL IMMEDIATELY. As for Toyota/GM,
+# LONG is withdrawn at once and the still-granted LAT continues; the brake then
+# ends ACC as usual. Applies to every AOL-marked Rivian (harness and stock).
+@pytest.mark.parametrize('then', ['brake', 'cruise_off'])
+def test_native_long_withdrawal_ahead_of_the_brake_keeps_lateral(then):
+  case = fixture.IoniqAvailabilityTests(methodName='runTest')
+  with ExitStack() as cleanup:
+    cleanup.callback(case.doCleanups)
+    cleanup.enter_context(OpenpilotPrefix())
+    sd, controls, drive = case._authority_callers(True, cp=profile(), genuine_events=True)
+    cs = fixture.car_state()
+    cs.cruiseState.available = cs.cruiseState.enabled = True
+    for tick in range(3):
+      stamp = 10_000_000_000 + tick * 10_000_000
+      axis, state, command = drive(tick, observed_state=cs, state_stamp=stamp, **settings('combined', stamp, tick + 1))
+    assert state.enabled and axis.lateralActive and axis.longitudinalActive and command.latActive and command.longActive
+    # The panda withdraws LONG first; its health snapshot still says controls allowed, carState has no brake yet.
+    stamp = 10_030_000_000
+    axis, state, command = drive(3, observed_state=cs, state_stamp=stamp, long_allowed=False,
+                                 panda_controls_allowed=True, **settings('combined', stamp, 4))
+    assert log.OnroadEvent.EventName.controlsMismatch not in sd.events.names, 'RIVIAN_LONG_DROP_AHEAD_OF_BRAKE_TOOK_OVER'
+    assert not sd.aol_authority_lost, sd.aol_fault_reason
+    assert not axis.longitudinalActive and not command.longActive
+    assert axis.lateralActive and command.latActive
+    # The cause arrives in the next carState.
+    cs2 = fixture.car_state()
+    cs2.cruiseState.available = True
+    cs2.cruiseState.enabled = then != 'cruise_off'
+    cs2.brakePressed = then == 'brake'
+    stamp = 10_040_000_000
+    axis, state, command = drive(4, observed_state=cs2, state_stamp=stamp, long_allowed=False,
+                                 panda_controls_allowed=False, **settings('combined', stamp, 5))
+    assert log.OnroadEvent.EventName.controlsMismatch not in sd.events.names
+    assert not sd.aol_authority_lost
+    assert not command.longActive
