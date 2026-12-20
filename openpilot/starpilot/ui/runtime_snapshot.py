@@ -298,6 +298,22 @@ def _personality(raw: Any) -> Personality:
     return Personality.STANDARD
 
 
+# The stock-harness Rivian cannot steer at a standstill (steerAtStandstill False), so Controls drops
+# latActive just before the truck stops while the AOL axis stays armed and granted. Display only: keep
+# showing AOL on through that pause instead of a blink off and on at every stop (R1S, 2026-12-20).
+RIVIAN_STOPPED_AOL_MPS = 1.0
+
+
+def rivian_stopped_aol_shown(cp, car, axis) -> bool:
+  try:
+    return bool(cp is not None and cp.brand == 'rivian' and not cp.steerAtStandstill and
+      axis is not None and axis.lateralActive and axis.desiredLateral and
+      0.0 <= car.vEgo < RIVIAN_STOPPED_AOL_MPS and str(car.gearShifter) == 'drive' and
+      not car.steerFaultTemporary and not car.steerFaultPermanent)
+  except (AttributeError, TypeError, ValueError):
+    return False
+
+
 class PersonalityNotice:
   """Show one short notice for an observed onroad personality transition."""
 
@@ -805,6 +821,8 @@ class RuntimeSnapshotAdapter:
       display_control is not None and not getattr(getattr(display_control, 'hudControl', None), 'lanesVisible', True)
     )
     display_lat_active = bool(display_control.latActive) if (display_control is not None and not legacy_2025_lateral_off) else False
+    if not display_lat_active and started and display_car_valid and display_control is not None and not legacy_2025_lateral_off:
+      display_lat_active = rivian_stopped_aol_shown(cp, display_car, display_message(sm, 'aolAxisState', now_ns, after_frame=after))
     bolt_needs_low = display_car_valid and bolt_pedal_in_drive_requires_low(cp, getattr(display_car, 'gearShifter', None))
     display_long_active = bool(display_control is not None and display_control.longActive and not bolt_needs_low)
     long_engaged = bool(display_selfdrive is not None and getattr(display_selfdrive, 'enabled', False) and not bolt_needs_low)
