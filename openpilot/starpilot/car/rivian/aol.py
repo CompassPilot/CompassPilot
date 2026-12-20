@@ -56,6 +56,23 @@ def retain_on_native_denial(cp, native, state):
   return temporary_restriction(cp, state)
 
 
+def physical_cancel_lateral_allowed(cp, cs, intent, native) -> bool:
+  """Stock harness with the half-up stalk set to toggle AOL: a cancel keeps the latched steering.
+
+  With ACC engaged the half-up press only cancels ACC (route 00000033--fd9b3d4bd5 189.4 s, 2026-12-20, R1S:
+  the buttonCancel event withdrew lateral and cleared the latch, gas held or not). A press with ACC off is the
+  AOL toggle: the intent clears its latch, so nothing is kept. Every latch, native-grant and health gate stays.
+  """
+  try:
+    return bool(qualified(cp, marked_only=True) and int(cp.safetyConfigs[0].safetyParam) & RivianSafetyFlags.AOL_STALK_TOGGLE and
+      intent is not None and intent.allowedLatch and intent.lateralArmed and not intent.pauseLateral and
+      native is not None and native.requestedLateral and native.lateralAllowed and
+      cs.canValid and not cs.canTimeout and not cs.steerFaultPermanent and not cs.accFaulted and
+      cs.cruiseState.available and cs.gearShifter == structs.CarState.GearShifter.drive)
+  except (AttributeError, TypeError, ValueError, IndexError):
+    return False
+
+
 def ordinary_axis_request_allowed(cp, state):
   return marked(cp) and state.canValid and not state.canTimeout and not state.steerFaultPermanent
 

@@ -2178,6 +2178,7 @@ class SelfdriveD:
                                                    physical_cancel_lateral_allowed as honda_cancel_lateral_allowed)
     from openpilot.starpilot.car.ford.aol import physical_cancel_lateral_allowed as ford_cancel_lateral_allowed
     from openpilot.starpilot.car.chrysler.aol import physical_cancel_lateral_allowed as chrysler_cancel_lateral_allowed
+    from openpilot.starpilot.car.rivian.aol import physical_cancel_lateral_allowed as rivian_cancel_lateral_allowed
     from openpilot.starpilot.car.subaru.aol import known_paddle_pause, sng_standstill_lateral_inhibit
     from openpilot.starpilot.car.volkswagen.aol import (lateral_output_inhibited as volkswagen_lateral_output_inhibited,
                                                          below_engage_lateral_allowed as volkswagen_below_engage_lateral_allowed,
@@ -2255,7 +2256,8 @@ class SelfdriveD:
                              chrysler_cancel_lateral_allowed(self.CP, CS, intent, native,
                                settings=self.aol_settings, previous=getattr(self, 'aol_axis_decision', None),
                                source_ns=getattr(self, 'aol_car_state_log_ns', 0), now_ns=now_ns,
-                               axis_session_id=getattr(self, 'aol_session_id', ''))),
+                               axis_session_id=getattr(self, 'aol_session_id', '')) or
+                             self.CP.brand == 'rivian' and rivian_cancel_lateral_allowed(self.CP, CS, intent, native)),
                            cruise_main_required=getattr(self, 'aol_cruise_main_required', True),
                            allow_below_engage_speed=volt_cc_idle or honda_below_entry_speed or gm_below_entry_speed or
                              bool((is_volt_ascm_longitudinal(self.CP) or
