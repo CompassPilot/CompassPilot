@@ -75,7 +75,8 @@ def resolve(cp, sources):
   supported = supported_keys(cp)
   enabled = {key for key, raw, readable in sources if readable and raw == b'1' and key in supported}
   return FirmwareChoice('RemoteStartBootsComma' in enabled, 'HKGRemoteStartBootsComma' in enabled,
-                        'IgnoreIgnitionLine' in enabled, 'TeslaWakeOnCAN' in enabled, 'RivianWakeBootsComma' in enabled)
+                        'IgnoreIgnitionLine' in enabled, 'TeslaWakeOnCAN' in enabled,
+                        rivian='RivianWakeBootsComma' in enabled)
 
 
 def startup_choice(params):
