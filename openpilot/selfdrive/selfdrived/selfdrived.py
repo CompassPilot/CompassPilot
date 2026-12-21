@@ -34,6 +34,7 @@ from openpilot.starpilot.audio.availability_warning import AvailabilityWarningDe
 from openpilot.starpilot.audio.blindspot_alert import ALERT_TYPE as BSM_ALERT, blindspot_alert
 from openpilot.starpilot.audio.departure_alert import ALERT_TYPES as DEPARTURE_ALERTS, DepartureAlertDelivery, protect_safety_alerts
 from openpilot.starpilot.car.gm.radar_recovery import EVENT_TYPE as RADAR_RECOVERY_EVENT, RecoveryNotification
+from openpilot.starpilot.car.rivian.fsd import nav_prompt
 from openpilot.starpilot.bookmark_state import BookmarkCheckpoint
 from openpilot.starpilot.longitudinal.enhanced_stop_alert import HoldAlertState, EVENT_TYPE as FORCE_STOP_HOLD
 from openpilot.selfdrive.selfdrived.helpers import (ExcessiveActuationCheck, jetlink_in_control, jetlink_lost_alert,
@@ -253,6 +254,9 @@ class SelfdriveD:
     from openpilot.starpilot.car.gm.radar_recovery import capability as radar_recovery_capability
     radar_notifications = ['radarTracks'] if radar_recovery_capability(self.CP) is not None else []
     ignore += radar_notifications
+    # Rivian-FSD navigation turn prompts: advisory only, never part of process health.
+    nav_prompt_services = [nav_prompt.SERVICE] if nav_prompt.applies(self.CP) else []
+    ignore += nav_prompt_services
     ignore = set(ignore)
     self.sm = messaging.SubMaster(['deviceState', 'pandaStates', 'peripheralState', 'modelV2', 'extrinsicsCalibration',
                                    'carOutput', 'driverMonitoringState', 'longitudinalPlan', 'deviceMotion', 'lateralDelay',
@@ -262,7 +266,7 @@ class SelfdriveD:
                                   (['aolIntentWire'] if self.aol_replay else []) +
                                    (['aolSafetyWire'] if self.axis_transport_required else []) +
                                    (['slcState'] if self.switchback_capable else []) + \
-                                   self.camera_packets + self.sensor_packets + self.gps_packets + radar_notifications,
+                                   self.camera_packets + self.sensor_packets + self.gps_packets + radar_notifications + nav_prompt_services,
                                   ignore_alive=ignore, ignore_avg_freq=ignore,
                                   ignore_valid=ignore, frequency=int(1/DT_CTRL))
 
@@ -278,6 +282,7 @@ class SelfdriveD:
     self.blindspot_alert_settings = (self.params.get_bool("LoudBlindspotAlert"),
                                     self.params.get_bool("LoudBlindspotAlertWhenDisengaged"),
                                     self.params.get_bool("LoudBlindspotAlertMuteAtStandstill"))
+    self.nav_turn_prompts_enabled = nav_prompt.applies(self.CP) and self.params.get_bool(nav_prompt.KEY)
 
     car_recognized = self.CP.brand != 'mock'
 
@@ -1555,6 +1560,13 @@ class SelfdriveD:
       alerts.append(notification)
     if not recovery.monitor.visible(now_ns):
       clear_event_types.add(RADAR_RECOVERY_EVENT)
+    if not hasattr(self, 'nav_turn_prompt'):
+      self.nav_turn_prompt = nav_prompt.NavTurnPrompt()
+    nav_prompts = self.nav_turn_prompt.update(self.CP, self.sm, CS, enabled=getattr(self, 'nav_turn_prompts_enabled', False),
+                                              now_ns=now_ns)
+    alerts.extend(nav_prompts)
+    if not nav_prompts:
+      clear_event_types.add(nav_prompt.EVENT_TYPE)
     # A cold/unarmed fault classification is not a pause of expected steering.
     # Qualified availability retention already carries both fields even while
     # ordinary cruise is disabled; this only selects its presentation.
@@ -1637,6 +1649,7 @@ class SelfdriveD:
         selected.audible_alert == log.SelfdriveState.AudibleAlert.prompt),
       requested_until_ns=getattr(self, 'aol_availability_chime_until_ns', 0))
     recovery.selected(self.AM.current_alert)
+    self.nav_turn_prompt.selected(self.AM.current_alert)
 
   def ordinary_source_availability(self, CS, now_ns, native=None):
     """Classify lost host source; never renew a command or change engagement."""
@@ -2864,6 +2877,7 @@ class SelfdriveD:
       self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
       self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
       self.radar_recovery_enabled = self.params.get_bool("RadarRecoveryAlert")
+      self.nav_turn_prompts_enabled = nav_prompt.applies(self.CP) and self.params.get_bool(nav_prompt.KEY)
       self.blindspot_alert_settings = (self.params.get_bool("LoudBlindspotAlert"),
                                       self.params.get_bool("LoudBlindspotAlertWhenDisengaged"),
                                       self.params.get_bool("LoudBlindspotAlertMuteAtStandstill"))

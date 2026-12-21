@@ -11,7 +11,8 @@ ANGLE_KEYS = ('RivianAngleControl', 'RivianAngleSpeedControl', 'RivianAngleMinim
 AOL_KEYS = ('AOLBrakeBehavior', 'AOLStartupBehavior')
 LANE_GUARD = 'RivianLaneGuard'
 ENHANCED_TURNS = 'RivianEnhancedTurns'
-KEYS = frozenset(ANGLE_KEYS + AOL_KEYS + (LANE_GUARD, ENHANCED_TURNS))
+NAV_TURN_PROMPTS = 'RivianNavTurnPrompts'  # Rivian-FSD: openpilot/starpilot/car/rivian/fsd/nav_prompt.py
+KEYS = frozenset(ANGLE_KEYS + AOL_KEYS + (LANE_GUARD, ENHANCED_TURNS, NAV_TURN_PROMPTS))
 # Matches Rivian-src: whole display-unit speeds from 0 (angle at every speed) to 99.
 SPEED_MINIMUM, SPEED_MAXIMUM = 0, 99
 BRAKE_CHOICES = {b'1': 'Remain Active', b'0': 'Disengage'}
@@ -104,6 +105,16 @@ class RivianFeature:
                              reason=('Starts a signalled turn below 20 mph a little later and wider, to keep the rear wheels '
                                      'off the inside curb. Needs Automatic Turn Initiation. Applies right away.')
                              if valid else 'Invalid saved choice'))
+      raw, readable = saved[NAV_TURN_PROMPTS]
+      valid = readable and raw in (None, b'0', b'1')
+      rows.append(FeatureRow(NAV_TURN_PROMPTS, 'Navigation Turn Prompts',
+                             ('On' if raw == b'1' else 'Off') if valid else 'Invalid saved choice',
+                             source=raw, choices=('Off', 'On') if valid else (), default_value='Off',
+                             available=allowed and valid, capability=capability,
+                             reason=('Experimental. While a StarPilot route is guiding, chimes and asks you to signal about '
+                                     '8 seconds (at least 150 m) before each turn, exit or fork. Your blinker confirms the '
+                                     'turn; turn assistance then works as usual. Applies right away.')
+                             if valid else 'Invalid saved choice'))
     for key, label, table, default, reason in (
       ('AOLBrakeBehavior', 'AOL While Braking', BRAKE_CHOICES, b'1',
        'Keep Always On Lateral steering while you brake, or disengage it with the brake pedal.'),
@@ -119,7 +130,7 @@ class RivianFeature:
     return tuple(rows)
 
   def _encode(self, key, value):
-    if key in ('RivianAngleControl', 'RivianAngleSpeedControl', LANE_GUARD, ENHANCED_TURNS):
+    if key in ('RivianAngleControl', 'RivianAngleSpeedControl', LANE_GUARD, ENHANCED_TURNS, NAV_TURN_PROMPTS):
       return {'Off': b'0', 'On': b'1'}.get(value)
     if key == 'RivianAngleMinimumSpeed':
       speed = _speed(value.encode()) if isinstance(value, str) else None

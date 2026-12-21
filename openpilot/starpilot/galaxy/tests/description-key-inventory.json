@@ -105,6 +105,7 @@
   "RivianAngleSpeedControl",
   "RivianEnhancedTurns",
   "RivianLaneGuard",
+  "RivianNavTurnPrompts",
   "RivianWakeBootsComma",
   "SLCAdvanceHigherSeconds",
   "SLCAdvanceLowerSeconds",
