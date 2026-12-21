@@ -7,6 +7,8 @@ published lateral state, and safety limiting is judged on angle. The R1T's
 long wheelbase also needs its front path widened so its rear axle tracks the
 model's line like a typical car's does.
 """
+import math
+
 import numpy as np
 
 from opendbc.car.structs import car
@@ -39,11 +41,14 @@ class RivianLateral:
   def __init__(self, CP, CI, dt):
     self.compensate_offtracking = CP.carFingerprint == CAR.RIVIAN_R1T
     self.wheelbase = float(CP.wheelbase)
+    self.CP = CP
     self.angle_controller = LatControlAngle(CP, CI, dt) if CP.flags & RivianFlags.ANGLE_HARNESS else None
     self.angle_steering = False
     self.angle_log = None
-    from openpilot.starpilot.car.rivian.signal_turn import TurnFollow, applies
+    from openpilot.starpilot.car.rivian.signal_turn import TurnFollow, TurnHold, applies
     self.turn_follow = TurnFollow() if applies(CP) else None
+    self.turn_hold = TurnHold() if applies(CP) else None
+    self.enhanced_turns_enabled = False
     from openpilot.starpilot.car.rivian.lane_guard import RIVIAN, LaneGuard
     self.lane_guard = LaneGuard(RIVIAN, dt) if applies(CP) else None
     self.lane_guard_enabled = False
@@ -51,15 +56,16 @@ class RivianLateral:
     self._params = None
 
   def _read_lane_guard_setting(self):
-    # Galaxy toggle, read once a second so it applies without a restart.
+    # Galaxy toggles, read once a second so they apply without a restart.
     if self._lane_guard_frame % 100 == 0:
       try:
         if self._params is None:
           from openpilot.common.params import Params
           self._params = Params()
         self.lane_guard_enabled = bool(self._params.get_bool('RivianLaneGuard'))
+        self.enhanced_turns_enabled = bool(self._params.get_bool('RivianEnhancedTurns'))
       except Exception:
-        self.lane_guard_enabled = False
+        self.lane_guard_enabled = self.enhanced_turns_enabled = False
     self._lane_guard_frame += 1
 
   def lane_guard_curvature(self, CS, model_v2, lat_active: bool) -> float:
@@ -76,11 +82,24 @@ class RivianLateral:
       return curvature
     if not lat_active:
       self.turn_follow.reset()
+      self.turn_hold.reset()
       return curvature
-    from openpilot.starpilot.car.rivian.signal_turn import plan_curvature, turn_direction
+    from openpilot.starpilot.car.rivian.signal_turn import plan_curvature, plan_heading, turn_direction
     rate = model_v2.orientationRate
     plan_k = plan_curvature(list(rate.t), list(rate.z), list(model_v2.velocity.x))
-    return self.turn_follow.update(curvature, CS.vEgo, turn_direction(CS, automatic_turn), plan_k)
+    direction = turn_direction(CS, automatic_turn)
+    turned = self.turn_follow.update(curvature, CS.vEgo, direction, plan_k)
+    if not self.enhanced_turns_enabled:
+      # Rivian Enhanced Turns off (the default): exactly the turn above.
+      self.turn_hold.reset()
+      return turned
+    heading = None
+    if direction != 0.0:
+      orientation = model_v2.orientation
+      heading = plan_heading(list(orientation.t), list(orientation.z))
+    # Measured path curvature from the wheel angle, in the model's sign (positive = right).
+    measured = -math.tan(math.radians(CS.steeringAngleDeg) / max(float(self.CP.steerRatio), 1.0)) / self.wheelbase
+    return self.turn_hold.update(turned, CS.vEgo, direction, heading, measured)
 
   def desired_curvature(self, curvature: float, lat_active: bool) -> float:
     if self.compensate_offtracking and lat_active:

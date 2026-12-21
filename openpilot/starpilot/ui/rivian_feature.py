@@ -10,7 +10,8 @@ from openpilot.starpilot.ui.feature_settings_state import FeatureRow
 ANGLE_KEYS = ('RivianAngleControl', 'RivianAngleSpeedControl', 'RivianAngleMinimumSpeed')
 AOL_KEYS = ('AOLBrakeBehavior', 'AOLStartupBehavior')
 LANE_GUARD = 'RivianLaneGuard'
-KEYS = frozenset(ANGLE_KEYS + AOL_KEYS + (LANE_GUARD,))
+ENHANCED_TURNS = 'RivianEnhancedTurns'
+KEYS = frozenset(ANGLE_KEYS + AOL_KEYS + (LANE_GUARD, ENHANCED_TURNS))
 # Matches Rivian-src: whole display-unit speeds from 0 (angle at every speed) to 99.
 SPEED_MINIMUM, SPEED_MAXIMUM = 0, 99
 BRAKE_CHOICES = {b'1': 'Remain Active', b'0': 'Disengage'}
@@ -95,6 +96,14 @@ class RivianFeature:
                              reason=('Steers the truck back when its body gets within 0.25 m of a lane line or road edge, '
                                      'and leaves it alone otherwise. Pauses with the blinker or your hands on the wheel. '
                                      'Applies right away.') if valid else 'Invalid saved choice'))
+      raw, readable = saved[ENHANCED_TURNS]
+      valid = readable and raw in (None, b'0', b'1')
+      rows.append(FeatureRow(ENHANCED_TURNS, 'Enhanced Turns', ('On' if raw == b'1' else 'Off') if valid else 'Invalid saved choice',
+                             source=raw, choices=('Off', 'On') if valid else (), default_value='Off',
+                             available=allowed and valid, capability=capability,
+                             reason=('Starts a signalled turn below 20 mph a little later and wider, to keep the rear wheels '
+                                     'off the inside curb. Needs Automatic Turn Initiation. Applies right away.')
+                             if valid else 'Invalid saved choice'))
     for key, label, table, default, reason in (
       ('AOLBrakeBehavior', 'AOL While Braking', BRAKE_CHOICES, b'1',
        'Keep Always On Lateral steering while you brake, or disengage it with the brake pedal.'),
@@ -110,7 +119,7 @@ class RivianFeature:
     return tuple(rows)
 
   def _encode(self, key, value):
-    if key in ('RivianAngleControl', 'RivianAngleSpeedControl', LANE_GUARD):
+    if key in ('RivianAngleControl', 'RivianAngleSpeedControl', LANE_GUARD, ENHANCED_TURNS):
       return {'Off': b'0', 'On': b'1'}.get(value)
     if key == 'RivianAngleMinimumSpeed':
       speed = _speed(value.encode()) if isinstance(value, str) else None

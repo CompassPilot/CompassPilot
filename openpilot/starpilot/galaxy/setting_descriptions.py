@@ -150,6 +150,7 @@ DESCRIPTIONS = {
   'RivianAngleSpeedControl': 'Uses angle steering only above the minimum speed and torque steering below it.',
   'RivianAngleMinimumSpeed': 'Sets the speed above which speed-based angle steering selects the angle channel.',
   'RivianLaneGuard': 'Steers the Rivian back when its body gets within 0.25 m of a lane line or road edge, and leaves it alone otherwise.',
+  'RivianEnhancedTurns': 'Starts signalled low-speed turns on the Rivian a little later and wider, to keep the rear wheels off the inside curb.',
   'AOLBrakeBehavior': 'Chooses whether Rivian Always On Lateral keeps steering or disengages while you brake.',
   'AOLStartupBehavior': 'Chooses whether Rivian Always On Lateral arms on entering Drive or waits for an engagement or the half-up stalk.',
   'RadarRecoveryAlert': 'Play a chime and show a brief message when a radar fault clears. You must re-engage manually.',

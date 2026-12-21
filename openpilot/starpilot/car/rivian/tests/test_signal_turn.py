@@ -1,4 +1,5 @@
 """Signalled low-speed turns on the Rivian Extreme harness (ported from evpilotgo dev e6f0598f)."""
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -146,3 +147,147 @@ class TestTurnFollow:
     assert f.direction == 1.0 and f.blend == pytest.approx(st.TURN_BLEND_RATE * st.DT_CTRL)
     f.reset()
     assert f.blend == 0.0 and f.plan_k is None
+
+
+COMMIT = st.HOLD_ARM_HEADING + 0.2       # a plan that shows the turn
+ARM = int(round((st.HOLD_CONFIRM + st.HOLD_RAMP) / st.DT_CTRL)) + 2
+
+
+def held(h, curvature, direction, heading=COMMIT, v=5.0, measured=0.0, steps=ARM):
+  out = curvature
+  for _ in range(steps):
+    out = h.update(curvature, v, direction, heading, measured)
+  return out
+
+
+class TestTurnHold:
+  def test_plan_heading_reads_the_plan_ahead(self):
+    t = [0.0, 2.0, 4.0, 6.0]
+    assert st.plan_heading(t, [0.0, 0.2, 0.8, 1.2]) == pytest.approx(0.8)
+    assert st.plan_heading(t, [0.0, 0.2, 0.8]) is None
+    assert st.plan_heading([0.0], [0.0]) is None
+
+  def test_nothing_until_the_plan_commits_to_the_turn(self):
+    h = st.TurnHold()
+    assert held(h, 0.05, 1.0, heading=st.HOLD_ARM_HEADING - 0.05) == 0.05
+    assert held(h, 0.05, 1.0, heading=None) == 0.05
+    assert not h.armed
+
+  def test_one_noisy_plan_frame_does_not_arm_it(self):
+    h = st.TurnHold()
+    for _ in range(int(st.HOLD_CONFIRM / st.DT_CTRL) - 2):
+      h.update(0.05, 5.0, 1.0, COMMIT, 0.0)
+    h.update(0.05, 5.0, 1.0, 0.0, 0.0)
+    assert not h.armed and held(h, 0.05, 1.0, heading=0.0, steps=50) == 0.05
+
+  def test_takes_the_hold_off_a_right_and_a_left_turn(self):
+    assert held(st.TurnHold(), 0.05, 1.0) == pytest.approx(0.05 - st.HOLD_RIGHT)
+    assert held(st.TurnHold(), -0.05, -1.0, heading=-COMMIT) == pytest.approx(-(0.05 - st.HOLD_LEFT))
+
+  def test_ramps_in_over_half_a_second(self):
+    h = st.TurnHold()
+    held(h, 0.05, 1.0, steps=int(round(st.HOLD_CONFIRM / st.DT_CTRL)))        # just armed
+    half = held(h, 0.05, 1.0, steps=int(round(st.HOLD_RAMP / st.DT_CTRL / 2)))
+    assert half == pytest.approx(0.05 - st.HOLD_RIGHT / 2, abs=st.HOLD_RIGHT * 0.05)
+
+  def test_turn_in_waits_for_the_request_to_pass_the_hold_and_never_steers_away(self):
+    h = st.TurnHold()
+    assert held(h, st.HOLD_RIGHT / 2, 1.0) == 0.0
+    assert h.update(-0.01, 5.0, 1.0, COMMIT, 0.0) == -0.01                    # request the other way: untouched
+    assert h.update(0.0, 5.0, 1.0, COMMIT, 0.0) == 0.0
+
+  def test_fades_out_through_the_turn_and_is_used_once_per_blinker(self):
+    h = st.TurnHold()
+    held(h, 0.08, 1.0)
+    # 0.08 1/m at 5 m/s turns 0.4 rad/s: past HOLD_FADE_END after ~2.6 s
+    mid_steps = int((st.HOLD_FADE_START + st.HOLD_FADE_END) / 2 / 0.4 / st.DT_CTRL)
+    mid = held(h, 0.08, 1.0, heading=0.3, measured=0.08, steps=mid_steps)
+    assert 0.08 - st.HOLD_RIGHT < mid < 0.08
+    done = held(h, 0.08, 1.0, heading=0.0, measured=0.08, steps=300)
+    assert done == 0.08 and h.spent and not h.armed
+    assert held(h, 0.05, 1.0) == 0.05                                          # same blinker: no second hold
+    held(h, 0.0, 0.0, heading=0.0, steps=5)                                     # blinker off
+    assert held(h, 0.05, 1.0) == pytest.approx(0.05 - st.HOLD_RIGHT)           # next turn gets it again
+
+  def test_lets_go_when_the_plan_drops_the_turn(self):
+    h = st.TurnHold()
+    held(h, 0.01, 1.0)
+    out = held(h, 0.01, 1.0, heading=0.05, steps=int(2 * st.HOLD_RAMP / st.DT_CTRL) + 5)
+    assert out == 0.01 and not h.armed and not h.spent
+    assert held(h, 0.05, 1.0) == pytest.approx(0.05 - st.HOLD_RIGHT)           # and can arm again
+
+  def test_waiting_at_a_light_does_not_use_it_up_but_driving_on_does(self):
+    h = st.TurnHold()
+    held(h, 0.0, 1.0, v=0.0, steps=int(2 * st.HOLD_TIMEOUT / st.DT_CTRL))
+    assert h.armed and held(h, 0.05, 1.0, steps=5) == pytest.approx(0.05 - st.HOLD_RIGHT)
+    h = st.TurnHold()
+    held(h, 0.0, 1.0, v=5.0, steps=int(st.HOLD_TIMEOUT / st.DT_CTRL) + ARM)
+    assert h.spent and held(h, 0.05, 1.0) == 0.05
+
+  def test_signal_off_releases_smoothly_and_the_other_side_starts_clean(self):
+    h = st.TurnHold()
+    held(h, 0.05, 1.0)
+    first = h.update(0.05, 5.0, 0.0, None, 0.0)
+    assert 0.05 - st.HOLD_RIGHT < first < 0.05
+    assert held(h, 0.05, 0.0, heading=None, steps=int(st.HOLD_RAMP / st.DT_CTRL) + 2) == 0.05
+    h = st.TurnHold()
+    held(h, 0.05, 1.0)
+    assert h.update(-0.05, 5.0, -1.0, 0.0, 0.0) == -0.05 and h.level == 0.0
+
+  def test_bad_inputs_change_nothing(self):
+    h = st.TurnHold()
+    held(h, 0.05, 1.0)
+    assert math.isnan(h.update(float('nan'), 5.0, 1.0, COMMIT, 0.0))
+    assert h.update(0.05, float('nan'), 1.0, float('nan'), float('nan')) == pytest.approx(0.05 - st.HOLD_RIGHT)
+
+
+class TestEnhancedTurnsToggle:
+  def _lateral(self, enabled):
+    from unittest import mock
+    from opendbc.car.rivian.values import CAR
+    from openpilot.starpilot.car.rivian import lateral as rl
+    cp = SimpleNamespace(brand='rivian', carFingerprint=CAR.RIVIAN_R1T, wheelbase=3.45, steerRatio=15.2, flags=RivianFlags.ANGLE_HARNESS)
+    with mock.patch.object(rl, 'LatControlAngle', lambda *a: object()):
+      obj = rl.RivianLateral(cp, None, st.DT_CTRL)
+    obj._params = SimpleNamespace(get_bool=lambda key: enabled if key == 'RivianEnhancedTurns' else False)
+    return obj
+
+  @staticmethod
+  def _model(heading):
+    t = [0.0, 2.0, 4.0, 6.0]
+    return SimpleNamespace(orientationRate=SimpleNamespace(t=t, z=[0.0] * 4), velocity=SimpleNamespace(x=[5.0] * 4),
+                           orientation=SimpleNamespace(t=t, z=[0.0, heading / 2, heading, heading]))
+
+  def _turn(self, obj, curvature, steps=ARM, **kw):
+    state = cs(v=5.0, right=True, **kw)
+    state.steeringPressed = False
+    out = curvature
+    for _ in range(steps):
+      obj._read_lane_guard_setting()                                            # controlsd reads the toggles here each cycle
+      out = obj.signal_turn(curvature, state, self._model(COMMIT), True, True)
+    return out
+
+  def test_off_is_exactly_the_existing_turn(self):
+    obj = self._lateral(False)
+    assert self._turn(obj, 0.05) == 0.05 and obj.turn_hold.level == 0.0
+
+  def test_on_starts_the_turn_later(self):
+    assert self._turn(self._lateral(True), 0.05) == pytest.approx(0.05 - st.HOLD_RIGHT)
+    assert self._turn(self._lateral(True), st.HOLD_RIGHT / 2) == 0.0
+
+  def test_needs_automatic_turns_and_steering_active(self):
+    obj = self._lateral(True)
+    state = cs(v=5.0, right=True)
+    state.steeringPressed = False
+    for _ in range(ARM):
+      obj._read_lane_guard_setting()
+      assert obj.signal_turn(0.05, state, self._model(COMMIT), False, True) == 0.05     # Automatic Turn Initiation off
+    self._turn(obj, 0.05)
+    assert obj.signal_turn(0.05, state, self._model(COMMIT), True, False) == 0.05        # steering not active
+    assert obj.turn_hold.level == 0.0
+
+  def test_switching_it_off_mid_drive_drops_the_hold(self):
+    obj = self._lateral(True)
+    self._turn(obj, 0.05)
+    obj._params = SimpleNamespace(get_bool=lambda key: False)
+    assert self._turn(obj, 0.05, steps=101) == 0.05

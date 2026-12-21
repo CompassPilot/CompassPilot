@@ -31,6 +31,29 @@ it bends further toward the signalled side than the request:
 - 0.3 s lead: 0.7 s turned in too early.
 The R1T rear-axle widening and clip_curvature still apply after this, and the car's angle envelope
 after that. Curvature sign is the model's: positive = right.
+
+TurnHold (controlsd, Rivian Enhanced Turns toggle, default off). The owner's R1T drives (2026-12,
+routes 00000082-0000008d, 55 tight turns) show two things. In turns the truck started by itself in
+angle mode, the driver pushed the wheel back out and turned in 0.5-1.2 s later (0000008a--5,
+00000082--78, 00000086--69). And below ~8 mph the model's planned line runs inside the driver's:
+about 0.5 m at 9 m and 0.8 m at 12 m on right turns, more on left turns, which is a curvature
+difference of about 0.012 1/m. So once the model's plan commits to the signalled turn (its heading
+HOLD_AHEAD_T ahead points HOLD_ARM_HEADING toward the signal), HOLD_RIGHT / HOLD_LEFT is taken off
+the request toward the turn. HOLD_RIGHT is half the measured right-turn difference and HOLD_LEFT is
+1.5x HOLD_RIGHT, well under the left-turn difference: replayed over those drives the full value
+started the wheel about 1 m later than the driver does in a typical turn; half starts it about
+0.6 m later than today (0.2 s) in a typical right turn and 1-2.5 m later at 15-18 mph, where the
+early turn-ins were.
+The hold:
+- the request must exceed the hold before the wheel moves, so turn-in starts later;
+- it never steers away from the turn and never touches a request pointing the other way;
+- it ramps in and out over HOLD_RAMP, fades out between HOLD_FADE_START and HOLD_FADE_END of truck
+  heading into the turn so the second half of the turn has the model's full request, and is used
+  once per blinker episode;
+- it lets go if the plan drops the turn (turn driven plus turn still planned under
+  HOLD_RELEASE_HEADING) or after HOLD_TIMEOUT of moving, which bounds how long a signal held
+  along a curving road can hold small requests toward that side at zero.
+The gap was measured with the driver steering, so the strength is a starting point for road tests.
 """
 import math
 
@@ -61,6 +84,19 @@ TURN_RIGHT_MIN_CAP = 0.08                       # 1/m
 TURN_EXIT_FRACTION = 0.8
 TURN_EXIT_MIN_PEAK = 0.04                       # 1/m
 TURN_EXIT_RATE = 4.0                            # 1/s
+
+# Rivian Enhanced Turns: later, slightly wider turn-in (see TurnHold).
+HOLD_AHEAD_T = 4.0                              # s into the model plan
+HOLD_ARM_HEADING = math.radians(35.)            # plan heading toward the signal that shows a committed turn
+HOLD_RIGHT = 0.006                              # 1/m taken off a right turn's request
+HOLD_LEFT = 0.009                               # 1/m taken off a left turn's request
+HOLD_RAMP = 0.5                                 # s to reach or release the full hold
+HOLD_FADE_START = math.radians(30.)             # truck heading into the turn where the hold starts to fade
+HOLD_FADE_END = math.radians(60.)               # ... and is gone
+HOLD_RELEASE_HEADING = math.radians(25.)        # turn driven + turn still planned below this: the plan dropped the turn
+HOLD_CONFIRM = 0.2                              # s the plan must show the turn before arming
+HOLD_MIN_SPEED = 0.5                            # m/s; waiting at a light does not use up the hold
+HOLD_TIMEOUT = 8.                               # s moving while armed without finishing the turn
 
 TURN_DESIRES = (log.Desire.turnLeft, log.Desire.turnRight)
 
@@ -126,6 +162,14 @@ def plan_curvature(t, yaw_rate, vel_x, lead: float = TURN_PLAN_LEAD) -> float | 
   return k if math.isfinite(k) else None
 
 
+def plan_heading(t, yaw, ahead: float = HOLD_AHEAD_T) -> float | None:
+  """Heading of the model's planned path `ahead` s from now (orientation.z, positive = right)."""
+  if len(t) < 2 or len(yaw) != len(t):
+    return None
+  heading = float(np.interp(ahead, t, yaw))
+  return heading if math.isfinite(heading) else None
+
+
 def turn_direction(cs, automatic_turn: bool) -> float:
   """+1 right, -1 left, 0 none: the turns StarPilot signals to the model (one blinker, slow, clear blind spot)."""
   if not automatic_turn or not math.isfinite(cs.vEgo) or cs.vEgo >= TURN_MAX_SPEED or cs.leftBlinker == cs.rightBlinker:
@@ -185,3 +229,68 @@ class TurnFollow:
           target = min(target, max(s, TURN_RIGHT_MAX_RATIO * s, TURN_RIGHT_MIN_CAP))
         curvature = self.direction * (s + follow * (target - s))
     return curvature
+
+
+class TurnHold:
+  """Starts a signalled turn later and a little wider, the way the driver takes it (controlsd, DT_CTRL)."""
+
+  def __init__(self):
+    self.reset()
+
+  def reset(self):
+    self.sign = 0.0
+    self.level = 0.0
+    self.armed = False
+    self.spent = False
+    self.progress = 0.0
+    self.timer = 0.0
+    self.seen = 0.0
+    self.lost = 0.0
+
+  def _disarm(self, spent: bool):
+    self.armed = False
+    self.spent = spent
+    self.seen = self.lost = 0.0
+
+  def update(self, curvature: float, v_ego: float, direction: float, heading: float | None, measured_curvature: float) -> float:
+    if direction == 0.0:
+      # blinker off, too fast, or not a turn StarPilot signals: release, and allow the next episode
+      self._disarm(False)
+    elif direction != self.sign:
+      # a new signalled side never inherits the other side's hold
+      self.reset()
+      self.sign = direction
+
+    ahead = direction * heading if heading is not None and math.isfinite(heading) else 0.0
+    moving = math.isfinite(v_ego) and v_ego > HOLD_MIN_SPEED
+    if direction != 0.0 and not self.armed and not self.spent:
+      # the plan must show the turn for HOLD_CONFIRM, not one noisy frame
+      self.seen = self.seen + DT_CTRL if ahead >= HOLD_ARM_HEADING else 0.0
+      if self.seen >= HOLD_CONFIRM:
+        self.armed = True
+        self.progress = self.timer = self.lost = 0.0
+
+    target = 0.0
+    if self.armed:
+      if moving and math.isfinite(measured_curvature):
+        self.progress += max(direction * measured_curvature, 0.0) * v_ego * DT_CTRL
+        self.timer += DT_CTRL
+      # the turn still ahead plus the part already driven; a plan that drops the turn lets go
+      self.lost = self.lost + DT_CTRL if self.progress + ahead < HOLD_RELEASE_HEADING else 0.0
+      if self.progress >= HOLD_FADE_END or self.timer >= HOLD_TIMEOUT:
+        self._disarm(True)
+      elif self.lost >= HOLD_RAMP:
+        self._disarm(False)
+      else:
+        target = float(np.interp(self.progress, [HOLD_FADE_START, HOLD_FADE_END], [1.0, 0.0]))
+
+    step = DT_CTRL / HOLD_RAMP
+    self.level = float(np.clip(target, self.level - step, self.level + step))
+    if self.level <= 0.0 or self.sign == 0.0:
+      return curvature
+
+    request = self.sign * curvature
+    if not math.isfinite(request) or request <= 0.0:
+      return curvature
+    hold = self.level * (HOLD_RIGHT if self.sign > 0.0 else HOLD_LEFT)
+    return self.sign * max(request - hold, 0.0)
