@@ -42,6 +42,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"RivianAngleMinimumSpeed", {PERSISTENT, FLOAT, "20.0"}},
     {"RivianLaneGuard", {PERSISTENT, BOOL, "0"}},
     {"RivianEnhancedTurns", {PERSISTENT, BOOL, "0"}},
+    {"RivianCurbMargin", {PERSISTENT, BOOL, "0"}},
     {"AOLBrakeBehavior", {PERSISTENT, INT, "1"}},
     {"AOLStartupBehavior", {PERSISTENT, INT, "0"}},
     {"DeveloperUI", {PERSISTENT, BOOL, "0"}},

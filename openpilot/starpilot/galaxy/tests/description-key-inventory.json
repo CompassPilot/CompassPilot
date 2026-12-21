@@ -103,6 +103,7 @@
   "RivianAngleControl",
   "RivianAngleMinimumSpeed",
   "RivianAngleSpeedControl",
+  "RivianCurbMargin",
   "RivianEnhancedTurns",
   "RivianLaneGuard",
   "RivianWakeBootsComma",

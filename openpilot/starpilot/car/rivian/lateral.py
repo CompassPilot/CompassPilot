@@ -49,6 +49,9 @@ class RivianLateral:
     self.turn_follow = TurnFollow() if applies(CP) else None
     self.turn_hold = TurnHold() if applies(CP) else None
     self.enhanced_turns_enabled = False
+    from openpilot.starpilot.car.rivian.curb_margin import CurbMargin
+    self.curb_margin = CurbMargin(dt) if applies(CP) else None
+    self.curb_margin_enabled = False
     from openpilot.starpilot.car.rivian.lane_guard import RIVIAN, LaneGuard
     self.lane_guard = LaneGuard(RIVIAN, dt) if applies(CP) else None
     self.lane_guard_enabled = False
@@ -64,8 +67,9 @@ class RivianLateral:
           self._params = Params()
         self.lane_guard_enabled = bool(self._params.get_bool('RivianLaneGuard'))
         self.enhanced_turns_enabled = bool(self._params.get_bool('RivianEnhancedTurns'))
+        self.curb_margin_enabled = bool(self._params.get_bool('RivianCurbMargin'))
       except Exception:
-        self.lane_guard_enabled = self.enhanced_turns_enabled = False
+        self.lane_guard_enabled = self.enhanced_turns_enabled = self.curb_margin_enabled = False
     self._lane_guard_frame += 1
 
   def lane_guard_curvature(self, CS, model_v2, lat_active: bool) -> float:
@@ -77,29 +81,39 @@ class RivianLateral:
                                   blinker=bool(CS.leftBlinker or CS.rightBlinker), driver_steering=bool(CS.steeringPressed))
 
   def signal_turn(self, curvature: float, CS, model_v2, automatic_turn: bool, lat_active: bool) -> float:
-    """Follow the model's own plan into a signalled low-speed turn (see signal_turn.py)."""
+    """Follow the model's own plan into a signalled low-speed turn (see signal_turn.py), then keep the Curb Margin."""
     if self.turn_follow is None:
       return curvature
     if not lat_active:
       self.turn_follow.reset()
       self.turn_hold.reset()
+      self.curb_margin.reset()
       return curvature
     from openpilot.starpilot.car.rivian.signal_turn import plan_curvature, plan_heading, turn_direction
     rate = model_v2.orientationRate
     plan_k = plan_curvature(list(rate.t), list(rate.z), list(model_v2.velocity.x))
     direction = turn_direction(CS, automatic_turn)
     turned = self.turn_follow.update(curvature, CS.vEgo, direction, plan_k)
-    if not self.enhanced_turns_enabled:
-      # Rivian Enhanced Turns off (the default): exactly the turn above.
+    if not self.enhanced_turns_enabled and not self.curb_margin_enabled:
+      # Both Rivian turn toggles off (the default): exactly the turn above.
       self.turn_hold.reset()
+      self.curb_margin.reset()
       return turned
-    heading = None
-    if direction != 0.0:
-      orientation = model_v2.orientation
-      heading = plan_heading(list(orientation.t), list(orientation.z))
     # Measured path curvature from the wheel angle, in the model's sign (positive = right).
     measured = -math.tan(math.radians(CS.steeringAngleDeg) / max(float(self.CP.steerRatio), 1.0)) / self.wheelbase
-    return self.turn_hold.update(turned, CS.vEgo, direction, heading, measured)
+    if self.enhanced_turns_enabled:
+      heading = None
+      if direction != 0.0:
+        orientation = model_v2.orientation
+        heading = plan_heading(list(orientation.t), list(orientation.z))
+      turned = self.turn_hold.update(turned, CS.vEgo, direction, heading, measured)
+    else:
+      self.turn_hold.reset()
+    if not self.curb_margin_enabled:
+      self.curb_margin.reset()
+      return turned
+    return turned + self.curb_margin.update(CS.vEgo, model_v2, turned, True, bool(CS.steeringPressed),
+                                            left_turn=direction < 0.0, measured_curvature=measured)
 
   def desired_curvature(self, curvature: float, lat_active: bool) -> float:
     if self.compensate_offtracking and lat_active:
