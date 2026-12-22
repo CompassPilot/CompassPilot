@@ -80,8 +80,8 @@ class Upcoming:
     return other is not None and self.key == other.key and abs(self.anchor - other.anchor) <= ANCHOR_TOLERANCE
 
 
-def upcoming_maneuver(sm, now_ns: int, v_ego: float) -> Upcoming | None:
-  """The guiding route's next maneuver when it is one that prompts; None for anything stale, invalid or not a turn."""
+def guiding_route(sm, now_ns: int):
+  """The navigation state while a StarPilot route of this drive is guiding and fresh, else None."""
   try:
     nav, device = navigation_state(sm[SERVICE]), sm['deviceState']
     stamp = sm.logMonoTime[SERVICE]
@@ -90,6 +90,17 @@ def upcoming_maneuver(sm, now_ns: int, v_ego: float) -> Upcoming | None:
         not 0 < nav.frameMonoTime <= stamp <= now_ns <= nav.frameMonoTime + MAX_AGE_NS or
         not device.started or not 0 < device.startedMonoTime == nav.startedMonoTime or
         not nav.startedMonoTime <= nav.locationMonoTime <= now_ns <= nav.locationMonoTime + MAX_AGE_NS):
+      return None
+    return nav
+  except (KeyError, AttributeError, TypeError, ValueError):
+    return None
+
+
+def upcoming_maneuver(sm, now_ns: int, v_ego: float) -> Upcoming | None:
+  """The guiding route's next maneuver when it is one that prompts; None for anything stale, invalid or not a turn."""
+  try:
+    nav = guiding_route(sm, now_ns)
+    if nav is None:
       return None
     instruction = nav.instruction
     kind, modifier = str(instruction.maneuverType), str(instruction.maneuverModifier)

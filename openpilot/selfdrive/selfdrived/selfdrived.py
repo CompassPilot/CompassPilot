@@ -34,7 +34,7 @@ from openpilot.starpilot.audio.availability_warning import AvailabilityWarningDe
 from openpilot.starpilot.audio.blindspot_alert import ALERT_TYPE as BSM_ALERT, blindspot_alert
 from openpilot.starpilot.audio.departure_alert import ALERT_TYPES as DEPARTURE_ALERTS, DepartureAlertDelivery, protect_safety_alerts
 from openpilot.starpilot.car.gm.radar_recovery import EVENT_TYPE as RADAR_RECOVERY_EVENT, RecoveryNotification
-from openpilot.starpilot.car.rivian.fsd import nav_prompt
+from openpilot.starpilot.car.rivian.fsd import nav_prompt, parallax_alerts, parallax_gate
 from openpilot.starpilot.bookmark_state import BookmarkCheckpoint
 from openpilot.starpilot.longitudinal.enhanced_stop_alert import HoldAlertState, EVENT_TYPE as FORCE_STOP_HOLD
 from openpilot.selfdrive.selfdrived.helpers import (ExcessiveActuationCheck, jetlink_in_control, jetlink_lost_alert,
@@ -283,6 +283,8 @@ class SelfdriveD:
                                     self.params.get_bool("LoudBlindspotAlertWhenDisengaged"),
                                     self.params.get_bool("LoudBlindspotAlertMuteAtStandstill"))
     self.nav_turn_prompts_enabled = nav_prompt.applies(self.CP) and self.params.get_bool(nav_prompt.KEY)
+    # Rivian-FSD Parallax Driving: the head's per-frame status, only on an R1T angle harness with the toggle on.
+    self.parallax_link = parallax_gate.link_for(self.CP, self.params)
 
     car_recognized = self.CP.brand != 'mock'
 
@@ -1567,6 +1569,16 @@ class SelfdriveD:
     alerts.extend(nav_prompts)
     if not nav_prompts:
       clear_event_types.add(nav_prompt.EVENT_TYPE)
+    parallax_link = getattr(self, 'parallax_link', None)
+    if parallax_link is not None:
+      if not hasattr(self, 'parallax_alerts'):
+        self.parallax_alerts = parallax_alerts.ParallaxAlerts()
+      # The route's prompt wins: while the navigation prompts are on and a route is guiding, the head's blinker requests stay silent.
+      route_prompts = bool(getattr(self, 'nav_turn_prompts_enabled', False) and nav_prompt.guiding_route(self.sm, now_ns) is not None)
+      parallax_shown = self.parallax_alerts.update(parallax_link, self.sm, CS, route_prompts=route_prompts)
+      alerts.extend(parallax_shown)
+      clear_event_types.update(event for event in parallax_alerts.EVENT_TYPES
+                               if all(alert.event_type != event for alert in parallax_shown))
     # A cold/unarmed fault classification is not a pause of expected steering.
     # Qualified availability retention already carries both fields even while
     # ordinary cruise is disabled; this only selects its presentation.
@@ -1650,6 +1662,8 @@ class SelfdriveD:
       requested_until_ns=getattr(self, 'aol_availability_chime_until_ns', 0))
     recovery.selected(self.AM.current_alert)
     self.nav_turn_prompt.selected(self.AM.current_alert)
+    if parallax_link is not None:
+      self.parallax_alerts.selected(self.AM.current_alert)
 
   def ordinary_source_availability(self, CS, now_ns, native=None):
     """Classify lost host source; never renew a command or change engagement."""
