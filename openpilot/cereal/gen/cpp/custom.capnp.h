@@ -311,6 +311,32 @@ enum class Direction_8e8c74910fed948f: uint16_t {
   RIGHT,
 };
 CAPNP_DECLARE_ENUM(Direction, 8e8c74910fed948f);
+CAPNP_DECLARE_SCHEMA(dc0d552c1b4ad7c4);
+CAPNP_DECLARE_SCHEMA(98e0cfe05204fb34);
+enum class State_98e0cfe05204fb34: uint16_t {
+  OFF,
+  LOADING,
+  WARMUP,
+  ACTIVE,
+  FALLBACK,
+  DISABLED,
+};
+CAPNP_DECLARE_ENUM(State, 98e0cfe05204fb34);
+CAPNP_DECLARE_SCHEMA(e19b0ce6e1cb45c7);
+enum class Reason_e19b0ce6e1cb45c7: uint16_t {
+  NONE,
+  MODEL_FILE,
+  HEAD_WEIGHTS,
+  LOAD_FAILED,
+  WORKER_DIED,
+  EXCEPTION,
+  NON_FINITE,
+  TIMING,
+  INPUTS,
+  PERSISTENT,
+  UNPUBLISHED,
+};
+CAPNP_DECLARE_ENUM(Reason, e19b0ce6e1cb45c7);
 CAPNP_DECLARE_SCHEMA(a30662f84033036c);
 CAPNP_DECLARE_SCHEMA(ff889853e7b0987f);
 CAPNP_DECLARE_SCHEMA(faa35dcac85073a2);
@@ -1421,9 +1447,29 @@ struct AolAxisState::LaneChangeStatusWire {
 
   typedef ::capnp::schemas::Direction_8e8c74910fed948f Direction;
 
+  struct ParallaxStatus;
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(a042ddb70aba3ea9, 6, 1)
+    CAPNP_DECLARE_STRUCT_HEADER(a042ddb70aba3ea9, 6, 2)
+    #if !CAPNP_LITE
+    static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
+    #endif  // !CAPNP_LITE
+  };
+};
+
+struct AolAxisState::LaneChangeStatusWire::ParallaxStatus {
+  ParallaxStatus() = delete;
+
+  class Reader;
+  class Builder;
+  class Pipeline;
+  typedef ::capnp::schemas::State_98e0cfe05204fb34 State;
+
+  typedef ::capnp::schemas::Reason_e19b0ce6e1cb45c7 Reason;
+
+
+  struct _capnpPrivate {
+    CAPNP_DECLARE_STRUCT_HEADER(dc0d552c1b4ad7c4, 4, 4)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -10524,6 +10570,9 @@ public:
 
   inline bool getEngaged() const;
 
+  inline bool hasParallax() const;
+  inline  ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader getParallax() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -10592,6 +10641,13 @@ public:
   inline bool getEngaged();
   inline void setEngaged(bool value);
 
+  inline bool hasParallax();
+  inline  ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder getParallax();
+  inline void setParallax( ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader value);
+  inline  ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder initParallax();
+  inline void adoptParallax(::capnp::Orphan< ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus>&& value);
+  inline ::capnp::Orphan< ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus> disownParallax();
+
 private:
   ::capnp::_::StructBuilder _builder;
   template <typename, ::capnp::Kind>
@@ -10605,6 +10661,186 @@ private:
 class AolAxisState::LaneChangeStatusWire::Pipeline {
 public:
   typedef LaneChangeStatusWire Pipelines;
+
+  inline Pipeline(decltype(nullptr)): _typeless(nullptr) {}
+  inline explicit Pipeline(::capnp::AnyPointer::Pipeline&& typeless)
+      : _typeless(kj::mv(typeless)) {}
+
+  inline  ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Pipeline getParallax();
+private:
+  ::capnp::AnyPointer::Pipeline _typeless;
+  friend class ::capnp::PipelineHook;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+};
+#endif  // !CAPNP_LITE
+
+class AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader {
+public:
+  typedef ParallaxStatus Reads;
+
+  Reader() = default;
+  inline explicit Reader(::capnp::_::StructReader base): _reader(base) {}
+
+  inline ::capnp::MessageSize totalSize() const {
+    return _reader.totalSize().asPublic();
+  }
+
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const {
+    return ::capnp::_::structString(_reader, *_capnpPrivate::brand());
+  }
+#endif  // !CAPNP_LITE
+
+  inline  ::uint8_t getVersion() const;
+
+  inline  ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::State getState() const;
+
+  inline  ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reason getReason() const;
+
+  inline bool getDrives() const;
+
+  inline bool hasHeadName() const;
+  inline  ::capnp::Text::Reader getHeadName() const;
+
+  inline bool getHeadValid() const;
+
+  inline float getHeadCurvature() const;
+
+  inline float getHeadAcceleration() const;
+
+  inline bool getHeadShouldStop() const;
+
+  inline float getModelCurvature() const;
+
+  inline float getModelAcceleration() const;
+
+  inline bool getModelShouldStop() const;
+
+  inline bool hasRequestT() const;
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader getRequestT() const;
+
+  inline bool hasLeftBlinkerProbs() const;
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader getLeftBlinkerProbs() const;
+
+  inline bool hasRightBlinkerProbs() const;
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader getRightBlinkerProbs() const;
+
+  inline float getBigMillis() const;
+
+  inline  ::uint16_t getIncidents() const;
+
+private:
+  ::capnp::_::StructReader _reader;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::List;
+  friend class ::capnp::MessageBuilder;
+  friend class ::capnp::Orphanage;
+};
+
+class AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder {
+public:
+  typedef ParallaxStatus Builds;
+
+  Builder() = delete;  // Deleted to discourage incorrect usage.
+                       // You can explicitly initialize to nullptr instead.
+  inline Builder(decltype(nullptr)) {}
+  inline explicit Builder(::capnp::_::StructBuilder base): _builder(base) {}
+  inline operator Reader() const { return Reader(_builder.asReader()); }
+  inline Reader asReader() const { return *this; }
+
+  inline ::capnp::MessageSize totalSize() const { return asReader().totalSize(); }
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const { return asReader().toString(); }
+#endif  // !CAPNP_LITE
+
+  inline  ::uint8_t getVersion();
+  inline void setVersion( ::uint8_t value);
+
+  inline  ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::State getState();
+  inline void setState( ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::State value);
+
+  inline  ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reason getReason();
+  inline void setReason( ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reason value);
+
+  inline bool getDrives();
+  inline void setDrives(bool value);
+
+  inline bool hasHeadName();
+  inline  ::capnp::Text::Builder getHeadName();
+  inline void setHeadName( ::capnp::Text::Reader value);
+  inline  ::capnp::Text::Builder initHeadName(unsigned int size);
+  inline void adoptHeadName(::capnp::Orphan< ::capnp::Text>&& value);
+  inline ::capnp::Orphan< ::capnp::Text> disownHeadName();
+
+  inline bool getHeadValid();
+  inline void setHeadValid(bool value);
+
+  inline float getHeadCurvature();
+  inline void setHeadCurvature(float value);
+
+  inline float getHeadAcceleration();
+  inline void setHeadAcceleration(float value);
+
+  inline bool getHeadShouldStop();
+  inline void setHeadShouldStop(bool value);
+
+  inline float getModelCurvature();
+  inline void setModelCurvature(float value);
+
+  inline float getModelAcceleration();
+  inline void setModelAcceleration(float value);
+
+  inline bool getModelShouldStop();
+  inline void setModelShouldStop(bool value);
+
+  inline bool hasRequestT();
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder getRequestT();
+  inline void setRequestT( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value);
+  inline void setRequestT(::kj::ArrayPtr<const float> value);
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder initRequestT(unsigned int size);
+  inline void adoptRequestT(::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value);
+  inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> disownRequestT();
+
+  inline bool hasLeftBlinkerProbs();
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder getLeftBlinkerProbs();
+  inline void setLeftBlinkerProbs( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value);
+  inline void setLeftBlinkerProbs(::kj::ArrayPtr<const float> value);
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder initLeftBlinkerProbs(unsigned int size);
+  inline void adoptLeftBlinkerProbs(::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value);
+  inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> disownLeftBlinkerProbs();
+
+  inline bool hasRightBlinkerProbs();
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder getRightBlinkerProbs();
+  inline void setRightBlinkerProbs( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value);
+  inline void setRightBlinkerProbs(::kj::ArrayPtr<const float> value);
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder initRightBlinkerProbs(unsigned int size);
+  inline void adoptRightBlinkerProbs(::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value);
+  inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> disownRightBlinkerProbs();
+
+  inline float getBigMillis();
+  inline void setBigMillis(float value);
+
+  inline  ::uint16_t getIncidents();
+  inline void setIncidents( ::uint16_t value);
+
+private:
+  ::capnp::_::StructBuilder _builder;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  friend class ::capnp::Orphanage;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+};
+
+#if !CAPNP_LITE
+class AolAxisState::LaneChangeStatusWire::ParallaxStatus::Pipeline {
+public:
+  typedef ParallaxStatus Pipelines;
 
   inline Pipeline(decltype(nullptr)): _typeless(nullptr) {}
   inline explicit Pipeline(::capnp::AnyPointer::Pipeline&& typeless)
@@ -29533,6 +29769,375 @@ inline bool AolAxisState::LaneChangeStatusWire::Builder::getEngaged() {
 inline void AolAxisState::LaneChangeStatusWire::Builder::setEngaged(bool value) {
   _builder.setDataField<bool>(
       ::capnp::bounded<9>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool AolAxisState::LaneChangeStatusWire::Reader::hasParallax() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS).isNull();
+}
+inline bool AolAxisState::LaneChangeStatusWire::Builder::hasParallax() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS).isNull();
+}
+inline  ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader AolAxisState::LaneChangeStatusWire::Reader::getParallax() const {
+  return ::capnp::_::PointerHelpers< ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus>::get(_reader.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS));
+}
+inline  ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder AolAxisState::LaneChangeStatusWire::Builder::getParallax() {
+  return ::capnp::_::PointerHelpers< ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus>::get(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS));
+}
+#if !CAPNP_LITE
+inline  ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Pipeline AolAxisState::LaneChangeStatusWire::Pipeline::getParallax() {
+  return  ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Pipeline(_typeless.getPointerField(1));
+}
+#endif  // !CAPNP_LITE
+inline void AolAxisState::LaneChangeStatusWire::Builder::setParallax( ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader value) {
+  ::capnp::_::PointerHelpers< ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus>::set(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS), value);
+}
+inline  ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder AolAxisState::LaneChangeStatusWire::Builder::initParallax() {
+  return ::capnp::_::PointerHelpers< ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus>::init(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS));
+}
+inline void AolAxisState::LaneChangeStatusWire::Builder::adoptParallax(
+    ::capnp::Orphan< ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus>&& value) {
+  ::capnp::_::PointerHelpers< ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus>::adopt(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus> AolAxisState::LaneChangeStatusWire::Builder::disownParallax() {
+  return ::capnp::_::PointerHelpers< ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus>::disown(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS));
+}
+
+inline  ::uint8_t AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::getVersion() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::getVersion() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setVersion( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::State AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::getState() const {
+  return _reader.getDataField< ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::State>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline  ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::State AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::getState() {
+  return _builder.getDataField< ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::State>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setState( ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::State value) {
+  _builder.setDataField< ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::State>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reason AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::getReason() const {
+  return _reader.getDataField< ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reason>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+
+inline  ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reason AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::getReason() {
+  return _builder.getDataField< ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reason>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setReason( ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reason value) {
+  _builder.setDataField< ::cereal::AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reason>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::getDrives() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<8>() * ::capnp::ELEMENTS);
+}
+
+inline bool AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::getDrives() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<8>() * ::capnp::ELEMENTS);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setDrives(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<8>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::hasHeadName() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS).isNull();
+}
+inline bool AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::hasHeadName() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::Text::Reader AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::getHeadName() const {
+  return ::capnp::_::PointerHelpers< ::capnp::Text>::get(_reader.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS));
+}
+inline  ::capnp::Text::Builder AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::getHeadName() {
+  return ::capnp::_::PointerHelpers< ::capnp::Text>::get(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS));
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setHeadName( ::capnp::Text::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::Text>::set(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::Text::Builder AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::initHeadName(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::Text>::init(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS), size);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::adoptHeadName(
+    ::capnp::Orphan< ::capnp::Text>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::Text>::adopt(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::Text> AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::disownHeadName() {
+  return ::capnp::_::PointerHelpers< ::capnp::Text>::disown(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS));
+}
+
+inline bool AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::getHeadValid() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<9>() * ::capnp::ELEMENTS);
+}
+
+inline bool AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::getHeadValid() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<9>() * ::capnp::ELEMENTS);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setHeadValid(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<9>() * ::capnp::ELEMENTS, value);
+}
+
+inline float AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::getHeadCurvature() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+
+inline float AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::getHeadCurvature() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setHeadCurvature(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS, value);
+}
+
+inline float AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::getHeadAcceleration() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+
+inline float AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::getHeadAcceleration() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setHeadAcceleration(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::getHeadShouldStop() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<10>() * ::capnp::ELEMENTS);
+}
+
+inline bool AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::getHeadShouldStop() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<10>() * ::capnp::ELEMENTS);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setHeadShouldStop(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<10>() * ::capnp::ELEMENTS, value);
+}
+
+inline float AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::getModelCurvature() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+
+inline float AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::getModelCurvature() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setModelCurvature(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS, value);
+}
+
+inline float AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::getModelAcceleration() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+
+inline float AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::getModelAcceleration() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setModelAcceleration(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::getModelShouldStop() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS);
+}
+
+inline bool AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::getModelShouldStop() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setModelShouldStop(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::hasRequestT() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS).isNull();
+}
+inline bool AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::hasRequestT() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::getRequestT() const {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_reader.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS));
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::getRequestT() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS));
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setRequestT( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS), value);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setRequestT(::kj::ArrayPtr<const float> value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::initRequestT(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::init(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS), size);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::adoptRequestT(
+    ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::adopt(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::disownRequestT() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::disown(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS));
+}
+
+inline bool AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::hasLeftBlinkerProbs() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS).isNull();
+}
+inline bool AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::hasLeftBlinkerProbs() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::getLeftBlinkerProbs() const {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_reader.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS));
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::getLeftBlinkerProbs() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS));
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setLeftBlinkerProbs( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS), value);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setLeftBlinkerProbs(::kj::ArrayPtr<const float> value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::initLeftBlinkerProbs(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::init(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS), size);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::adoptLeftBlinkerProbs(
+    ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::adopt(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::disownLeftBlinkerProbs() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::disown(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS));
+}
+
+inline bool AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::hasRightBlinkerProbs() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS).isNull();
+}
+inline bool AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::hasRightBlinkerProbs() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::getRightBlinkerProbs() const {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_reader.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS));
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::getRightBlinkerProbs() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_builder.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS));
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setRightBlinkerProbs( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS), value);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setRightBlinkerProbs(::kj::ArrayPtr<const float> value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::initRightBlinkerProbs(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::init(_builder.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS), size);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::adoptRightBlinkerProbs(
+    ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::adopt(_builder.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::disownRightBlinkerProbs() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::disown(_builder.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS));
+}
+
+inline float AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::getBigMillis() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+
+inline float AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::getBigMillis() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setBigMillis(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint16_t AolAxisState::LaneChangeStatusWire::ParallaxStatus::Reader::getIncidents() const {
+  return _reader.getDataField< ::uint16_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint16_t AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::getIncidents() {
+  return _builder.getDataField< ::uint16_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+inline void AolAxisState::LaneChangeStatusWire::ParallaxStatus::Builder::setIncidents( ::uint16_t value) {
+  _builder.setDataField< ::uint16_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
 }
 
 inline bool MapdExtendedOut::Reader::hasDownloadProgress() const {
