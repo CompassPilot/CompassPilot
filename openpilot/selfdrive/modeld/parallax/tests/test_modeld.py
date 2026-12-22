@@ -11,16 +11,18 @@ from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.taps import WIDTH
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 
-# CompassPilot: this fork carries the Parallax runtime package without its modeld integration (parallax_action, prepare_side,
-# replay_graph, ...) and without the modelV2 parallaxPlan / parallaxScene / modelRequests / parallaxHead fields. The tests that
-# drive modeld or read those fields skip until both land; a host without tinygrad cannot import modeld at all.
+# CompassPilot: this fork does not carry parallax-v3's modeld (parallax_action, prepare_side, replay_graph, ...) or its modelV2
+# parallaxPlan / parallaxScene / modelRequests / parallaxHead fields. Parallax runs here through openpilot/starpilot/car/rivian/fsd
+# (the tapped Big graph in a process of its own, the status on laneChangeAssistWire) and is tested in
+# openpilot/starpilot/car/rivian/tests/test_parallax_*.py. The tests below that drive his modeld or read those fields skip; a host
+# without tinygrad cannot import modeld at all.
 try:
   from openpilot.selfdrive.modeld import modeld
 except ImportError as e:
   modeld = None
-  MODELD_SKIP = f"openpilot.selfdrive.modeld.modeld does not import here ({e}); the Parallax modeld integration is not ported either"
+  MODELD_SKIP = f"openpilot.selfdrive.modeld.modeld does not import here ({e}); it has no parallax-v3 hooks either"
 else:
-  MODELD_SKIP = "the Parallax modeld integration and its modelV2 fields are not ported to this fork yet"
+  MODELD_SKIP = "this fork runs Parallax through openpilot/starpilot/car/rivian/fsd, not parallax-v3's modeld hooks and modelV2 fields"
 MODELD_HOOKS = ('parallax_action', 'prepare_side', 'replay_graph', 'PARALLAX_MAX_BRIDGE', 'SIDE_CUT_LIMIT')
 MODELV2_FIELDS = ('parallaxPlan', 'parallaxScene', 'modelRequests', 'parallaxHead')
 INTEGRATED = (modeld is not None and all(hasattr(modeld, name) for name in MODELD_HOOKS)
