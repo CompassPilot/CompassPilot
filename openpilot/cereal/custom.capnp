@@ -1092,6 +1092,10 @@ struct AolAxisState @0xfc6241ed8877b611 {
     direction @9 :Direction;
     autoConfigured @10 :Bool;
     engaged @11 :Bool;
+    # Rivian-FSD: what the Parallax head did on this model frame (openpilot/starpilot/car/rivian/fsd/parallax_wire.py).
+    # Unset on every car and drive without the RivianParallaxDrive toggle. No free reserved Event slot is left, so the
+    # state rides on this modeld-owned per-frame payload.
+    parallax @12 :ParallaxStatus;
 
     enum Phase {
       manualRequired @0;
@@ -1104,6 +1108,53 @@ struct AolAxisState @0xfc6241ed8877b611 {
       none @0;
       left @1;
       right @2;
+    }
+
+    struct ParallaxStatus {
+      version @0 :UInt8;
+      state @1 :State;
+      reason @2 :Reason;
+      # modelV2.action of this frame is the head's command. False: it is the StarPilot model's own action.
+      drives @3 :Bool;
+      headName @4 :Text;
+      # the head's command (its last one while a short skip is bridged); meaningful only with headValid
+      headValid @5 :Bool;
+      headCurvature @6 :Float32;
+      headAcceleration @7 :Float32;
+      headShouldStop @8 :Bool;
+      # the StarPilot model's own action of this frame: what modelV2.action carries when the head does not drive
+      modelCurvature @9 :Float32;
+      modelAcceleration @10 :Float32;
+      modelShouldStop @11 :Bool;
+      # the head's blinker forecast: probability that the driver has each blinker on at requestT seconds from the frame
+      requestT @12 :List(Float32);
+      leftBlinkerProbs @13 :List(Float32);
+      rightBlinkerProbs @14 :List(Float32);
+      bigMillis @15 :Float32;  # the tapped Big graph's run time for this frame in its own process, 0 without an answer
+      incidents @16 :UInt16;   # failures counted toward switching the head off for the rest of the drive
+
+      enum State {
+        off @0;
+        loading @1;    # the tapped Big graph is loading on the Chestnut; the StarPilot model drives
+        warmup @2;     # the head is filling its history; the StarPilot model drives
+        active @3;     # the head drives
+        fallback @4;   # a failure on this frame; the StarPilot model drives until the head has warmed up again
+        disabled @5;   # off for the rest of the drive
+      }
+
+      enum Reason {
+        none @0;
+        modelFile @1;      # the tapped Big graph is missing or fails its SHA-256
+        headWeights @2;    # the head weights do not load or validate
+        loadFailed @3;     # the Big process did not load the graph
+        workerDied @4;     # the Big process died, hung or answered for another frame
+        exception @5;      # an exception in the head or its inputs
+        nonFinite @6;      # a non-finite Big row or head output
+        timing @7;         # Big's answer missed the frame budget
+        inputs @8;         # cameras not paired, no calibration, car state or curvature
+        persistent @9;     # too many failures: off for the rest of the drive
+        unpublished @10;   # this frame's status could not be encoded, so the head's command was not published
+      }
     }
   }
 }

@@ -55,7 +55,8 @@ def _valid(value: LaneChangeStatus) -> bool:
           type(value.auto_configured) is bool and type(value.engaged) is bool)
 
 
-def encode(value: LaneChangeStatus) -> bytes:
+def encode(value: LaneChangeStatus, parallax=None) -> bytes:
+  """parallax: a Rivian-FSD parallax_wire.Status for this model frame; None (every other car and drive) leaves it unset."""
   if not _valid(value):
     raise ValueError("invalid lane-change status")
   msg = custom.AolAxisState.LaneChangeStatusWire.new_message(
@@ -65,16 +66,19 @@ def encode(value: LaneChangeStatus) -> bytes:
     observedMonoTimeNs=value.observed_mono_time_ns, validUntilMonoTimeNs=value.valid_until_mono_time_ns,
     phase=int(value.phase), direction=int(value.direction),
     autoConfigured=value.auto_configured, engaged=value.engaged)
+  if parallax is not None:
+    from openpilot.starpilot.car.rivian.fsd.parallax_wire import fill
+    fill(msg.init('parallax'), parallax)
   raw = msg.to_bytes()
   if len(raw) > MAX_BYTES:
     raise ValueError("lane-change status exceeds wire bound")
   return raw
 
 
-def encode_optional(value: LaneChangeStatus) -> bytes | None:
+def encode_optional(value: LaneChangeStatus, parallax=None) -> bytes | None:
   """Bad optional camera metadata must not interrupt model publication."""
   try:
-    return encode(value)
+    return encode(value, parallax)
   except (ValueError, OverflowError, RuntimeError, capnp.KjException):
     return None
 
