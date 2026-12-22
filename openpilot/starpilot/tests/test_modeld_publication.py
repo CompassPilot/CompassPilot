@@ -32,14 +32,17 @@ def publication_program():
   publish = next(node for node in loop.body if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "published")
   program = ast.Module(body=[copy.deepcopy(count), copy.deepcopy(publish), *slice_statements(loop.body), copy.deepcopy(advance)], type_ignores=[])
   services = [node.value.args[0].value for node in ast.walk(program) if sends(node)]
-  assert sorted(services) == sorted(["modelV2", "drivingModelData", "cameraOdometry", "laneChangeAssistWire"])
+  # laneChangeAssistWire has two send statements, one taken per frame: before modelV2 while Rivian-FSD Parallax runs
+  # (a frame's status is on the bus before its model), after it on every other car and drive.
+  assert sorted(services) == sorted(["modelV2", "drivingModelData", "cameraOdometry", "laneChangeAssistWire", "laneChangeAssistWire"])
   return compile(ast.fix_missing_locations(program), "<actual modeld publication slice>", "exec")
 
 
 class TestModeldPublication(unittest.TestCase):
-  def replay(self, frames, *, model_output=True, lane_status=True):
+  def replay(self, frames, *, model_output=True, lane_status=True, parallax=None):
     emitted = []
     namespace = {"max": max, "last_vipc_frame_id": frames[0] - 1, "model_output": object() if model_output else None,
+                 "parallax": parallax, "receipt_owner": SimpleNamespace(publish=lambda *args: None),
                  "pm": SimpleNamespace(send=lambda service, payload: emitted.append((service, payload)))}
     program = publication_program()
     for frame in frames:
@@ -72,6 +75,18 @@ class TestModeldPublication(unittest.TestCase):
     emitted = self.replay([1899, 1901, 1902], lane_status=False)
     self.assertEqual(len(emitted), 6)
     self.assertNotIn("laneChangeAssistWire", {service for service, _ in emitted})
+
+  def test_lane_status_follows_the_model_except_while_parallax_runs(self):
+    order = [service for service, _ in self.replay([1899, 1900])]
+    self.assertEqual(order[:4], ["modelV2", "laneChangeAssistWire", "drivingModelData", "cameraOdometry"])
+    self.assertEqual(order[4:], order[:4])
+    armed = SimpleNamespace(skip=lambda: None)
+    order = [service for service, _ in self.replay([1899, 1900], parallax=armed)]
+    self.assertEqual(order[:4], ["laneChangeAssistWire", "modelV2", "drivingModelData", "cameraOdometry"])
+    self.assertEqual(order[4:], order[:4])
+    # still one status per frame at most, and none without one
+    emitted = self.replay([1899, 1900], parallax=armed, lane_status=False)
+    self.assertEqual([service for service, _ in emitted], ["modelV2", "drivingModelData", "cameraOdometry"] * 2)
 
   def test_pose_validity_still_rejects_missing_calibration_and_drops(self):
     tree = ast.parse((ROOT / "selfdrive/modeld/fill_model_msg.py").read_text())

@@ -371,6 +371,14 @@ def main(demo=False):
   # a Jetson, PC or phone on the port looks like a chestnut to cable_connected(): the cable counts with Jetlink off only
   chestnut_available = chestnut_present() or (cable_connected() and not jetlink_adapter.link_on() and not usb_host_connected())
   recovery_small_only = os.getenv("STARPILOT_MODELD_RECOVERY_SMALL_ONLY") == "1"
+  # Rivian-FSD Parallax Driving (RivianParallaxDrive, default off, R1T angle harness only). Armed, it takes the Chestnut for
+  # comma's tapped Big graph in a process of its own and this modeld runs its normal small model beside it. Not armed (one
+  # param read with the toggle off), nothing in this file runs differently.
+  from openpilot.starpilot.car.rivian.fsd.parallax_modeld import arm as arm_parallax
+  parallax_armed = arm_parallax(Params(), chestnut_available and not recovery_small_only and not jetlink_adapter.link_on(), demo=demo)
+  parallax = None
+  if parallax_armed is not None:
+    chestnut_available = False
   selection = resolve_runtime(chestnut_available=chestnut_available and not recovery_small_only, randomize=not recovery_small_only)
   requested_model_id = requested_runtime_id(chestnut_available)
   from openpilot.starpilot.models.laboratory import freeze_request
@@ -428,6 +436,9 @@ def main(demo=False):
   else:
     CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("modeld got CarParams: %s", CP.brand)
+  if parallax_armed is not None:
+    # the Big process loads beside this modeld's own model; the StarPilot model drives until the head has a command
+    parallax = parallax_armed.start(cam_w, cam_h, demo=demo)
   from openpilot.starpilot.car.subaru.smoothing import read_frozen, seconds as subaru_smooth_seconds, filter_action
   subaru_smoothing = read_frozen(CP, params)
   kona_tau = kona_smoothing(CP)
@@ -659,6 +670,8 @@ def main(demo=False):
         if isinstance(running, ChronosModelState):
           running.light_transform = light_warp_matrix(device_from_calib_euler, main_intrinsics)
       extrinsics_calibration_seen = True
+      if parallax is not None:
+        parallax.calibration(device_from_calib_euler, dc.wide_road.intrinsics if has_wide_camera else None)
 
     traffic_convention = np.zeros(2)
     traffic_convention[int(is_rhd)] = 1
@@ -701,6 +714,12 @@ def main(demo=False):
       inputs["speed_limit"] = model_road_context(sm, time.monotonic_ns(), SERVICE_LIST)
     inputs.update(live_personality_inputs.select(small_model if model is jetlink_model else model, sm, time.monotonic_ns()))
 
+    if parallax is not None:
+      # the same camera frame goes to the Big process; it gets lane changes only, never a turn desire or its re-sent pulse
+      parallax.start_frame(sm, meta_main, meta_extra, buf_main, buf_extra, model_transform_main, model_transform_extra,
+                           paired=use_extra_client, calibrated=extrinsics_calibration_seen, received=received,
+                           lane_desire=DH.desire, traffic_convention=traffic_convention, dropped_frames=vipc_dropped_frames)
+
     model.lat_delay = lat_delay
     model.frame_drop_ratio = frame_drop_ratio
     inference_cpu_start = time.thread_time()
@@ -710,6 +729,9 @@ def main(demo=False):
       send_chestnut = (chestnut_state is not None and
                        run_count % round(ModelConstants.MODEL_RUN_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
       after_enqueue = chestnut_state.send if send_chestnut and chestnut_state is not None else None
+      if parallax is not None:
+        # the head's forecast and side strips, made while this modeld's own model runs on the GPU
+        after_enqueue = parallax.wait_hook(after_enqueue, buf_extra)
       if isinstance(model, CatalogModelState) and not isinstance(model, ChronosModelState):
         catalog_timing.start()
         model_output = model.run(bufs, transforms, inputs, after_enqueue, timing=catalog_timing)
@@ -828,7 +850,12 @@ def main(demo=False):
                                      runtime_lane_policy.auto_lane_change, engaged)
       lane_status_sequence += 1
       lane_status_msg = None
-      status_bytes = encode_lane_status(lane_status)
+      # Parallax: while the head drives, its command replaces the action above. Lane Guard, turn follow, lane centering,
+      # the low-speed filter and the creep turn correction never see or shape it (controlsd reads this frame's status).
+      parallax_status = parallax.publish(modelv2_send.modelV2) if parallax is not None else None
+      status_bytes = encode_lane_status(lane_status, parallax_status)
+      if status_bytes is None and parallax is not None:
+        parallax.unpublished(modelv2_send.modelV2)
       if status_bytes is not None:
         lane_status_msg = messaging.new_message('laneChangeAssistWire', 0)
         lane_status_msg.valid = True
@@ -839,14 +866,19 @@ def main(demo=False):
       receipt_owner.publish(pm, time.monotonic_ns())
       if model is not jetlink_model or not model.chestnut:
         live_personality_inputs.publish(pm, time.monotonic_ns())
+      if parallax is not None and lane_status_msg is not None:
+        # Parallax: a frame's status is on the bus before its modelV2, so no reader pairs the head's action with an old status
+        pm.send('laneChangeAssistWire', lane_status_msg)
       pm.send('modelV2', modelv2_send)
-      if lane_status_msg is not None:
+      if parallax is None and lane_status_msg is not None:
         pm.send('laneChangeAssistWire', lane_status_msg)
       pm.send('drivingModelData', drivingdata_send)
       pm.send('cameraOdometry', posenet_send)
     else:
       creep_turn_state = 0.
       creep_departure = False
+      if parallax is not None:
+        parallax.skip()
     loop_timing.observe(meta_main.frame_id, meta_extra.frame_id, meta_main.timestamp_eof, vipc_dropped_frames,
                         published, loop_started, received, mt1, mt2, time.perf_counter(), inference_cpu,
                         warmed_up=run_count > 10, catalog=catalog_sample)
