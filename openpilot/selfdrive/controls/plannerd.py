@@ -233,6 +233,10 @@ def starpilot_main():
   downhill_available = CP.openpilotLongitudinalControl and not (CP.passive or CP.dashcamOnly or CP.notCar)
   longitudinal_planner = LongitudinalPlanner(CP, developer_tuning=read_tuning(params, CP),
                                              navigation_slowdown_percent=navigation_slowdown_percent)
+  # Rivian-FSD Parallax Driving: the head's per-frame status, only on an R1T angle harness with the toggle on.
+  from openpilot.starpilot.car.rivian.fsd import parallax_gate
+  longitudinal_planner.parallax_link = parallax_gate.link_for(CP, params)
+  parallax_services = parallax_gate.link_services(CP, params)
   downhill_request_ns = -1_000_000_000
   if downhill_available and 'REPLAY' in os.environ:
     longitudinal_planner.downhill_surplus_mps = read_surplus(params)
@@ -291,7 +295,8 @@ def starpilot_main():
     optional_slc.append('slcVisionObservation')
   subscribed_services.extend(optional_slc)
   subscribed_services.append('starpilotNavigation')
-  optional_conditional = ['starpilotNavigation'] + optional_slc
+  subscribed_services.extend(parallax_services)
+  optional_conditional = ['starpilotNavigation'] + optional_slc + parallax_services
   if downhill_available:
     subscribed_services.append('deviceMotion')
     optional_conditional.append('deviceMotion')

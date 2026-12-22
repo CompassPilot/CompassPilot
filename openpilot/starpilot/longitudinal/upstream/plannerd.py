@@ -35,8 +35,12 @@ def main():
     slc.refresh(0)
     optional.extend(slc.source_services())
   pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance'] + (['slcState'] if optional else []))
-  sm = messaging.SubMaster(native_inputs + optional, poll='modelV2',
-                           ignore_alive=optional, ignore_valid=optional, ignore_avg_freq=optional)
+  # Rivian-FSD Parallax Driving: the head's per-frame status, only on an R1T angle harness with the toggle on.
+  from openpilot.starpilot.car.rivian.fsd import parallax_gate
+  longitudinal_planner.parallax_link = parallax_gate.link_for(CP, params)
+  ignored = optional + parallax_gate.link_services(CP, params)
+  sm = messaging.SubMaster(native_inputs + ignored, poll='modelV2',
+                           ignore_alive=ignored, ignore_valid=ignored, ignore_avg_freq=ignored)
   cruise_sock = messaging.sub_sock('slcCruiseEvent', conflate=False) if optional else None
   action_sock = messaging.sub_sock('slcAction', conflate=False) if optional else None
   pending_actions, pending_cruise = deque(maxlen=64), deque(maxlen=64)

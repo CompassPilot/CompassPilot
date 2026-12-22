@@ -15,6 +15,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.longitudinal.cruise_ceiling import select_cruise_ceiling
+from openpilot.starpilot.car.rivian.fsd import parallax_controls
 
 A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
@@ -64,6 +65,8 @@ class LongitudinalPlanner:
     self.accel_ceiling = min(ACCEL_MAX, tuning.get("max_accel", ACCEL_MAX))
     self.mpc = LongitudinalMpc(dt=dt)
     self.fcw = False
+    # Rivian-FSD Parallax Driving: plannerd sets this on an R1T angle harness with the toggle on, None everywhere else
+    self.parallax_link = None
     self.dt = dt
     self.allow_throttle = True
 
@@ -154,6 +157,10 @@ class LongitudinalPlanner:
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)]
     if sm['selfdriveState'].experimentalMode:
       candidates.append((output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e))
+    # Rivian-FSD: the Parallax head's acceleration is one more candidate while it drives this model frame; the lead MPC and
+    # the cruise set speed stay, and the lowest wins.
+    parallax_controls.with_head(candidates, parallax_controls.accel_candidate(
+      self.parallax_link, sm, output_a_target_e2e, output_should_stop_e2e), LongitudinalPlanSource.e2e)
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)

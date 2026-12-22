@@ -62,6 +62,7 @@ from openpilot.starpilot.lateral.lane_centering import (
   RIVIAN_MIN_LANE_WIDTH,
 )
 from openpilot.starpilot.car.toyota.prius_path import reconcile_prius_path
+from openpilot.starpilot.car.rivian.fsd import parallax_controls, parallax_gate
 from openpilot.starpilot.lateral.lane_feedback import feedback_message
 from openpilot.starpilot.lateral.lane_clearance import current_delay, interface_dimensions
 from openpilot.starpilot.lateral.lane_change_preferences import LiveLaneChangePolicy
@@ -210,6 +211,9 @@ class Controls:
         self.longitudinal_inputs.optional_services + ['starpilotCarState', 'deviceState', 'autoSteeringLearning', 'starpilotSteeringTracking', 'pandaStates']
       )
     )
+    # Rivian-FSD Parallax Driving: the per-frame status of the head, only on an R1T angle harness with the toggle on.
+    self.parallax_link = parallax_gate.link_for(self.CP, self.params)
+    optional += [service for service in parallax_gate.link_services(self.CP, self.params) if service not in optional]
     if optional:
       ignore = set(optional)
       self.sm = messaging.SubMaster(services + optional, poll='selfdriveState', ignore_alive=ignore, ignore_valid=ignore, ignore_avg_freq=ignore)
@@ -711,6 +715,9 @@ class Controls:
           CS.canValid and not (CS.canTimeout or CS.steeringPressed or CS.steeringDisengage or CS.steerFaultTemporary or
                                CS.steerFaultPermanent or CS.leftBlinker or CS.rightBlinker or CS.brakePressed)):
         new_desired_curvature = reconcile_prius_path(model_v2, new_desired_curvature, v_ego)
+    # Rivian-FSD: the Parallax head's curvature when it drives this model frame (None on every other frame, car and drive).
+    parallax_k = parallax_controls.head_curvature(getattr(self, 'parallax_link', None), self.sm, model_action, CC.latActive,
+                                                  self.sm.valid['lateralManeuverPlan'])
     assist = self.turn_assist_enabled()
     lane_policy_now_ns = int(self.sm.logMonoTime['carState']) if replay else time.monotonic_ns()
     self.refresh_lane_change_policy(CS, model_v2, lane_policy_now_ns)
@@ -781,7 +788,8 @@ class Controls:
 
     from openpilot.starpilot.car.rivian.smoothing import maximum as rivian_smooth_maximum, seconds as rivian_smooth_seconds
     smooth_seconds = max(subaru_smooth_seconds(v_ego, control_maximum(self)),
-                         rivian_smooth_seconds(v_ego, rivian_smooth_maximum(self.CP)))
+                         # modeld does not filter the Parallax head's command, so its filter time is not in the delay
+                         rivian_smooth_seconds(v_ego, rivian_smooth_maximum(self.CP) if parallax_k is None else 0.0))
     lat_delay = (self.sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS + smooth_seconds +
                  kona_tau + getattr(self, "bolt_smoothing", 0.))
     if getattr(self, "volkswagen_smoothing", None) is not None:
@@ -884,10 +892,14 @@ class Controls:
       rivian_turn_delta = turned - new_desired_curvature
       # R1T: widen the front path so a point behind the front tracks the model.
       new_desired_curvature = rivian_lateral.desired_curvature(turned, CC.latActive)
+    if parallax_k is not None:
+      # The head drives: its curvature is the request. Turn Unlock, highway smoothing, lane centering, the lane-change
+      # rate limit, Lane Guard and the signalled-turn follow above ran but do not shape it; the limits below still do.
+      new_desired_curvature = parallax_controls.steering_request(parallax_k, rivian_lateral, CC.latActive)
     accel_limit = 4.0 if self.CP.carFingerprint == HYUNDAI_CAR.HYUNDAI_I30_2026 else None
     self.desired_curvature, curvature_limited = clip_curvature(v_ego, previous_curvature, new_desired_curvature, lp.roll,
                                                                absolute_lat_accel_limit=accel_limit)
-    if self.last_lane_centering_result is not None and self.last_lane_centering_result.correction != 0.0:
+    if parallax_k is None and self.last_lane_centering_result is not None and self.last_lane_centering_result.correction != 0.0:
       baseline_curvature = limit_rate(v_ego, previous_curvature, lane_base_curvature, factor)
       if rivian_lateral is not None:
         # The R1T widening belongs to the command without lane centering, not to its correction.
@@ -947,7 +959,7 @@ class Controls:
         automatic = None
     if cycle_timing is not None:
       cycle_timing.mark()
-    self.LaC.turn_assist_maneuver = turn_admitted and direction * self.desired_curvature > 0.0
+    self.LaC.turn_assist_maneuver = turn_admitted and direction * self.desired_curvature > 0.0 and parallax_k is None
     # Freeze the torque controller while the Rivian EPS follows the angle channel.
     steer, lateral_output, lac_log = self.LaC.update(
       CC.latActive, CS, self.VM, lp, self.steer_limited_by_safety or rivian_angle_steering, self.desired_curvature, curvature_limited, lat_delay

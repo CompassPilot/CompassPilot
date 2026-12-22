@@ -20,6 +20,7 @@ from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.personality_accel_boost import PersonalityAccelBoost
 from openpilot.starpilot.longitudinal.encouragement import BOOST_RATE, Encouragement
+from openpilot.starpilot.car.rivian.fsd import parallax_controls
 from openpilot.starpilot.longitudinal.traffic_coast import TrafficCoast, supported as traffic_coast_supported
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import (LongitudinalMpc, LongitudinalPlanSource, get_T_FOLLOW, get_jerk_factor,
@@ -159,6 +160,8 @@ class LongitudinalPlanner:
     self.mpc = LongitudinalMpc(dt=dt)
     self.model_lead_history = ModelLeadHistory()
     self.fcw = False
+    # Rivian-FSD Parallax Driving: plannerd sets this on an R1T angle harness with the toggle on, None everywhere else
+    self.parallax_link = None
     self.dt = dt
     self.clock_ns = clock_ns
     self.allow_throttle = True
@@ -457,6 +460,9 @@ class LongitudinalPlanner:
         not has_lead):
       output_a_target_e2e = max(output_a_target_e2e, 0.2)
       output_should_stop_e2e = False
+    # Rivian-FSD: the Parallax head's acceleration when it drives this model frame (None otherwise): modelV2.action's value
+    # with the resume override above and none of the boosts below
+    parallax_accel = parallax_controls.accel_candidate(self.parallax_link, sm, output_a_target_e2e, output_should_stop_e2e)
 
     relevant_lead = any(braking_lead_relevant(lead, v_ego) for lead in
                         leads)
@@ -688,6 +694,9 @@ class LongitudinalPlanner:
       candidates.append((self.force_stop_plan.model_sign_accel, LongitudinalPlanSource.cruise, False))
     if e2e_active:
       candidates.append((output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e))
+    # The head's acceleration is one more candidate, in Experimental mode or not: the lead MPC, the cruise set speed and
+    # every other candidate above stay, and the lowest wins.
+    parallax_controls.with_head(candidates, parallax_accel, LongitudinalPlanSource.e2e)
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     extra_boost_ceiling = min(extra_boost_model, output_a_target)
