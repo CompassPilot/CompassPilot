@@ -133,11 +133,61 @@ class TestTurnFollow:
     first = f.update(-0.03, 5.0, -1.0, plan(-0.10))
     assert first == pytest.approx(-0.03 - st.TURN_BLEND_RATE * st.DT_CTRL * 0.07, abs=1e-4)
 
-  def test_stops_following_once_the_turn_unwinds(self):
+  def test_stops_following_once_the_request_and_the_plan_unwind(self):
     f = st.TurnFollow()
     settle(f, -0.08, 5.0, -1.0, plan(-0.12))
-    out = settle(f, -0.05, 5.0, -1.0, plan(-0.12), steps=100)   # request below 0.8 x its peak: exiting
-    assert out == pytest.approx(-0.05, abs=1e-6)
+    # request below 0.8 x its peak and the plan below 0.8 x the strongest steering: exiting
+    out = settle(f, -0.05, 5.0, -1.0, plan(-0.06), steps=300)
+    assert out == pytest.approx(-0.05, abs=1e-6) and f.exit == 1.0
+
+  def test_a_dip_in_the_request_does_not_end_a_turn_the_plan_still_wants(self):
+    # route 00000091, 686-688 s: request 0.041 -> 0.030 while the plan rose to 0.086 and the truck followed it
+    f = st.TurnFollow()
+    settle(f, 0.041, 2.0, 1.0, plan(0.07, 2.0))
+    out = settle(f, 0.030, 2.0, 1.0, plan(0.086, 2.0), steps=150)
+    assert f.exit == 0.0 and out == pytest.approx(st.TURN_RIGHT_MIN_CAP, abs=1e-3)
+
+  def test_a_request_that_has_clearly_unwound_ends_the_turn_whatever_the_plan_says(self):
+    f = st.TurnFollow()
+    settle(f, -0.08, 5.0, -1.0, plan(-0.12))
+    out = settle(f, -0.08 * st.TURN_EXIT_FRACTION_FINAL + 0.005, 5.0, -1.0, plan(-0.12), steps=300)
+    assert f.exit == 1.0 and out == pytest.approx(-0.08 * st.TURN_EXIT_FRACTION_FINAL + 0.005, abs=1e-6)
+
+  def test_added_steering_is_taken_away_gradually(self):
+    f = st.TurnFollow()
+    settle(f, -0.05, 5.0, -1.0, plan(-0.12))
+    outs = [f.update(-0.05, 5.0, 0.0, plan(-0.12)) for _ in range(250)]          # blinker off mid-turn
+    steps = [b - a for a, b in zip(outs, outs[1:], strict=False)]
+    assert max(steps) <= st.TURN_RELEASE_RATE * st.DT_CTRL + 1e-12 and min(steps) >= 0.0
+    assert outs[0] < -0.11 and outs[-1] == pytest.approx(-0.05, abs=1e-9)
+    # the same when the turn exits, and when speed takes following away
+    f = st.TurnFollow()
+    settle(f, -0.08, 5.0, -1.0, plan(-0.12))
+    outs = [f.update(-0.05, 5.0, -1.0, plan(-0.06)) for _ in range(50)]
+    assert max(b - a for a, b in zip(outs, outs[1:], strict=False)) <= st.TURN_RELEASE_RATE * st.DT_CTRL + 1e-12
+    f = st.TurnFollow()
+    settle(f, -0.03, 5.0, -1.0, plan(-0.10))
+    outs = [f.update(-0.03, 8.5, -1.0, plan(-0.10, 8.5)) for _ in range(50)]
+    assert max(b - a for a, b in zip(outs, outs[1:], strict=False)) <= st.TURN_RELEASE_RATE * st.DT_CTRL + 1e-12
+
+  def test_adding_is_not_slowed_and_the_request_is_never_loosened(self):
+    f = st.TurnFollow()
+    first = f.update(-0.03, 5.0, -1.0, plan(-0.10))
+    assert first == pytest.approx(-0.03 - st.TURN_BLEND_RATE * st.DT_CTRL * 0.07, abs=1e-4)
+    settle(f, -0.03, 5.0, -1.0, plan(-0.10))
+    assert f.update(-0.20, 5.0, -1.0, plan(-0.10)) == -0.20                       # a stronger request passes straight through
+
+  def test_a_turn_the_other_way_starts_from_the_request(self):
+    f = st.TurnFollow()
+    settle(f, -0.05, 5.0, -1.0, plan(-0.12))
+    assert f.update(0.01, 5.0, 1.0, plan(0.0)) == 0.01
+    assert f.added == 0.0
+
+  def test_no_steering_resets_everything(self):
+    f = st.TurnFollow()
+    settle(f, -0.05, 5.0, -1.0, plan(-0.12))
+    f.reset()
+    assert f.update(-0.05, 5.0, 0.0, None) == -0.05
 
   def test_reset_and_direction_change_restart_the_blend(self):
     f = st.TurnFollow()

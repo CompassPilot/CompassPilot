@@ -29,6 +29,15 @@ it bends further toward the signalled side than the request:
 - only on the way in: once the request unwinds below TURN_EXIT_FRACTION of its peak, following fades
   out (otherwise the wheel held ~-250 deg after a right turn);
 - 0.3 s lead: 0.7 s turned in too early.
+Two changes after the owner's R1T let the truck finish turns hands-off (2026-12-21, route 00000091):
+- the request also dips when following already supplies the steering. At 686-688 s the request fell
+  from 0.041 to 0.030 while the plan rose to 0.086 and the command to 0.073; the dip ended following,
+  the command fell to 0.030 in 0.2 s and the wheel went from -218 to -97 deg in 0.4 s, mid-turn. So
+  following now ends only when the request has unwound AND the plan itself (raw, not low-passed)
+  bends less than TURN_EXIT_FRACTION of the strongest steering so far, or once the request is under
+  TURN_EXIT_FRACTION_FINAL of its peak whatever the plan says (so the wheel is not held after a turn);
+- whatever ends or shrinks the added steering (the exit, the blinker, speed, the right-turn cap), it
+  is taken away no faster than TURN_RELEASE_RATE, about 120 deg/s of wheel, instead of in one step.
 The R1T rear-axle widening and clip_curvature still apply after this, and the car's angle envelope
 after that. Curvature sign is the model's: positive = right.
 
@@ -83,7 +92,9 @@ TURN_RIGHT_MAX_RATIO = 1.3
 TURN_RIGHT_MIN_CAP = 0.08                       # 1/m
 TURN_EXIT_FRACTION = 0.8
 TURN_EXIT_MIN_PEAK = 0.04                       # 1/m
+TURN_EXIT_FRACTION_FINAL = 0.5                  # of the request's peak: under this the turn is over whatever the plan says
 TURN_EXIT_RATE = 4.0                            # 1/s
+TURN_RELEASE_RATE = 0.04                        # 1/m per s the added steering is taken away at most
 
 # Rivian Enhanced Turns: later, slightly wider turn-in (see TurnHold).
 HOLD_AHEAD_T = 4.0                              # s into the model plan
@@ -192,7 +203,11 @@ class TurnFollow:
     self.direction = 0.0
     self.plan_k = None
     self.peak = 0.0
+    self.peak_out = 0.0
     self.exit = 0.0
+    self.added = 0.0        # 1/m steered beyond the request, toward added_sign
+    self.added_sign = 0.0
+    self.last = 0.0         # last curvature returned
 
   def _smooth_plan(self, plan_k):
     if plan_k is None:
@@ -204,20 +219,45 @@ class TurnFollow:
     return self.plan_k
 
   def update(self, curvature: float, v_ego: float, direction: float, plan_k: float | None) -> float:
-    plan_k = self._smooth_plan(plan_k)
+    return self._release(curvature, self._follow(curvature, v_ego, direction, plan_k))
+
+  def _release(self, curvature: float, followed: float) -> float:
+    """Steering added beyond the request may grow freely but is only taken away at TURN_RELEASE_RATE."""
+    if not math.isfinite(curvature) or not math.isfinite(followed):
+      self.added = 0.0
+      return followed
+    if self.direction != 0.0 and self.direction != self.added_sign:
+      # a turn to the other side starts from the request, not from the last turn's leftover
+      self.added, self.added_sign = 0.0, self.direction
+    wanted = max(self.added_sign * (followed - curvature), 0.0)
+    # What is left over shrinks at TURN_RELEASE_RATE and never lifts the command above where it already was:
+    # a request that catches up replaces it.
+    leftover = min(self.added - TURN_RELEASE_RATE * DT_CTRL, self.added_sign * (self.last - curvature))
+    self.added = max(wanted, leftover, 0.0)
+    self.last = curvature + self.added_sign * self.added
+    return self.last
+
+  def _follow(self, curvature: float, v_ego: float, direction: float, raw_plan_k: float | None) -> float:
+    plan_k = self._smooth_plan(raw_plan_k)
     if direction != 0.0 and direction != self.direction:
       self.direction = direction
-      self.blend = self.peak = self.exit = 0.0
+      self.blend = self.peak = self.peak_out = self.exit = 0.0
     target = 1.0 if direction != 0.0 else 0.0
     step = TURN_BLEND_RATE * DT_CTRL
     self.blend = float(np.clip(target, self.blend - step, self.blend + step))
     if self.blend <= 0.0:
-      self.direction = self.peak = self.exit = 0.0
+      self.direction = self.peak = self.peak_out = self.exit = 0.0
       return curvature
 
     s_action = self.direction * curvature
     self.peak = max(self.peak, s_action)
-    if self.exit > 0.0 or (self.peak >= TURN_EXIT_MIN_PEAK and s_action < TURN_EXIT_FRACTION * self.peak):
+    self.peak_out = max(self.peak_out, s_action)
+    # The request also dips when following already supplies the steering, so its unwinding alone does not end
+    # the turn: the plan must have come down too.
+    request_done = self.peak >= TURN_EXIT_MIN_PEAK and s_action < TURN_EXIT_FRACTION * self.peak
+    plan_done = raw_plan_k is None or self.direction * raw_plan_k < TURN_EXIT_FRACTION * self.peak_out
+    request_over = self.peak >= TURN_EXIT_MIN_PEAK and s_action < TURN_EXIT_FRACTION_FINAL * self.peak
+    if self.exit > 0.0 or (request_done and plan_done) or request_over:
       self.exit = min(1.0, self.exit + TURN_EXIT_RATE * DT_CTRL)
 
     follow = self.blend * (1.0 - self.exit) * float(np.interp(v_ego, TURN_PLAN_SPEED_BP, TURN_PLAN_SPEED_V))
@@ -228,6 +268,7 @@ class TurnFollow:
         if self.direction > 0.0:
           target = min(target, max(s, TURN_RIGHT_MAX_RATIO * s, TURN_RIGHT_MIN_CAP))
         curvature = self.direction * (s + follow * (target - s))
+        self.peak_out = max(self.peak_out, self.direction * curvature)
     return curvature
 
 
