@@ -83,6 +83,16 @@ clipping in both stages (5 times the median gradient norm of the last 200 steps)
 V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the takeovers of the drives up to 7c of
 2026-12-20, the long highway drive 7a among them.
 
+- V4.2.5: V4.2.2's recipe and bases; his normal rows from release r2v-aP (+9,897 rows of his trip driving, drives 60-84), takeover set m7.
+
+- V4.2.6: V4.2.5's recipe and bases; takeover set m10 (+116 cases over m7: drive 83's highway corrections, 87, 88, 8d), logged blinker inputs, creep labels off.
+
+- V4.2.8: V4.2.6's recipe, base and trainer (W_r17); takeover set m11 = m10 + 108 new highway takeover cases (> 25 m/s; drives 8d, 90, 97, 9a; 75 with V4 rows), their side strips and audio masked.
+
+- V4.2.9: V4.2.7's recipe, base and data (r19e: r2x-a1, takeover set m9t, rq2; audit fixes) with a fixed takeover share of 1/3 per batch in the personal stage (V4_BATCH_PLAN takeover=0.33,normal=0.67).
+
+- V4.2.10: V4.2.9's recipe on data rebuilt by the one builder (every drive so far: his manual driving, car-assist driving left out, and all his takeovers), long-standstill rule in the personal stage only, fleet base rows at vision age 1 with a fixed US share of 0.5.
+
 ## Quick start
 
 Use the openpilot Python environment from the repository root. The NumPy policy and its tests need no camera files. The CLI additionally imports ONNX Runtime. Reference checks used NumPy 2.4.3, ONNX 1.20.1 and ONNX Runtime 1.27.0.
