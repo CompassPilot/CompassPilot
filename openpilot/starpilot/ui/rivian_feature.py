@@ -12,7 +12,8 @@ AOL_KEYS = ('AOLBrakeBehavior', 'AOLStartupBehavior')
 LANE_GUARD = 'RivianLaneGuard'
 ENHANCED_TURNS = 'RivianEnhancedTurns'
 NAV_TURN_PROMPTS = 'RivianNavTurnPrompts'  # Rivian-FSD: openpilot/starpilot/car/rivian/fsd/nav_prompt.py
-KEYS = frozenset(ANGLE_KEYS + AOL_KEYS + (LANE_GUARD, ENHANCED_TURNS, NAV_TURN_PROMPTS))
+PARALLAX_DRIVE = 'RivianParallaxDrive'     # Rivian-FSD: openpilot/starpilot/car/rivian/fsd/parallax_gate.py
+KEYS = frozenset(ANGLE_KEYS + AOL_KEYS + (LANE_GUARD, ENHANCED_TURNS, NAV_TURN_PROMPTS, PARALLAX_DRIVE))
 # Matches Rivian-src: whole display-unit speeds from 0 (angle at every speed) to 99.
 SPEED_MINIMUM, SPEED_MAXIMUM = 0, 99
 BRAKE_CHOICES = {b'1': 'Remain Active', b'0': 'Disengage'}
@@ -115,6 +116,20 @@ class RivianFeature:
                                      '8 seconds (at least 150 m) before each turn, exit or fork. Your blinker confirms the '
                                      'turn; turn assistance then works as usual. Applies right away.')
                              if valid else 'Invalid saved choice'))
+      if capability[0] == 'RIVIAN_R1T':
+        # R1T only: the head needs the truck's Chestnut and the tapped Big graph on the device (parallax_gate.py).
+        raw, readable = saved[PARALLAX_DRIVE]
+        valid = readable and raw in (None, b'0', b'1')
+        rows.append(FeatureRow(PARALLAX_DRIVE, 'Parallax Driving (experimental)',
+                               ('On' if raw == b'1' else 'Off') if valid else 'Invalid saved choice',
+                               source=raw, choices=('Off', 'On') if valid else (), default_value='Off',
+                               available=allowed and valid, capability=capability,
+                               reason=("Experimental. comma's Parallax head steers and sets the acceleration from the big "
+                                       'driving model on the Chestnut. The radar lead, the set speed and the steering limits '
+                                       'stay in force. Needs the Chestnut and the Parallax model file on the device; without '
+                                       'them, or after a failure, the normal model drives. Lane Guard, lane centering and '
+                                       'turn assistance do not act while it drives. Applies after the next startup.')
+                               if valid else 'Invalid saved choice'))
     for key, label, table, default, reason in (
       ('AOLBrakeBehavior', 'AOL While Braking', BRAKE_CHOICES, b'1',
        'Keep Always On Lateral steering while you brake, or disengage it with the brake pedal.'),
@@ -130,7 +145,7 @@ class RivianFeature:
     return tuple(rows)
 
   def _encode(self, key, value):
-    if key in ('RivianAngleControl', 'RivianAngleSpeedControl', LANE_GUARD, ENHANCED_TURNS, NAV_TURN_PROMPTS):
+    if key in ('RivianAngleControl', 'RivianAngleSpeedControl', LANE_GUARD, ENHANCED_TURNS, NAV_TURN_PROMPTS, PARALLAX_DRIVE):
       return {'Off': b'0', 'On': b'1'}.get(value)
     if key == 'RivianAngleMinimumSpeed':
       speed = _speed(value.encode()) if isinstance(value, str) else None
