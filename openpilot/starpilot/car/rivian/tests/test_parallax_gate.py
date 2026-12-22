@@ -279,7 +279,10 @@ def test_modeld_arms_before_it_chooses_its_models_and_every_hook_is_behind_the_a
   assert re.search(r'if parallax_armed is not None:\n    chestnut_available = False\n', modeld)
   # not in recovery, and not with a Jetlink on the port
   assert 'chestnut_available and not recovery_small_only and not jetlink_adapter.link_on()' in modeld[arm_at:arm_at + 200]
-  assert 'parallax = None\n' in modeld
+  # whatever goes wrong while arming, modeld starts as it always did
+  assert ('  parallax = parallax_armed = None\n  try:\n    from openpilot.starpilot.car.rivian.fsd.parallax_modeld import arm as arm_parallax\n'
+          '    parallax_armed = arm_parallax(') in modeld
+  assert modeld[arm_at:].split('\n')[1] == '  except Exception:'
   uses = [line.strip() for line in modeld.splitlines() if re.search(r'\bparallax\.', line)]
   assert len(uses) == 6     # calibration, start_frame, wait_hook, publish, unpublished, skip
   for match in re.finditer(r'^( *)(.*\bparallax\.\w+\(.*)$', modeld, re.MULTILINE):

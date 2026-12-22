@@ -10,7 +10,7 @@ from openpilot.starpilot.flm import producer_clock_equivalence as clock
 
 APPROVED = {
   'starpilot/car/volkswagen/model_smoothing.py': '07a3f7a5fe42afaacfe411ba55239a07d47ad7d4e3150272b8bd4fe3079dd269',
-  'selfdrive/modeld/modeld.py': 'f0fa4d23bf6b06603ef0fd722a889e97c99bf9ad83b0c7545dadda325661567c',
+  'selfdrive/modeld/modeld.py': '80e2ac9b8349ddb118d6395e62377446eec1aad9c372bedc337002f2ce7b10a7',
   'starpilot/car/gm/model_smoothing.py': '1511413c76c32c815b83bb02f3454f743e046a09b8b654187fed3e1042d6949f',
   'starpilot/car/hyundai/model_smoothing.py': '28b1b8c64dd2d8e83f1bc71d39de7f797741d0911b39b7184a6e2d7d34d75243',
   'visionipc/visionipc_py.cc': '6c131c4f5eccb9f822f1aaae63733f26b1427c52340b61c9cdaf6cd4aee2f89d',

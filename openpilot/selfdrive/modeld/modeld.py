@@ -374,9 +374,12 @@ def main(demo=False):
   # Rivian-FSD Parallax Driving (RivianParallaxDrive, default off, R1T angle harness only). Armed, it takes the Chestnut for
   # comma's tapped Big graph in a process of its own and this modeld runs its normal small model beside it. Not armed (one
   # param read with the toggle off), nothing in this file runs differently.
-  from openpilot.starpilot.car.rivian.fsd.parallax_modeld import arm as arm_parallax
-  parallax_armed = arm_parallax(Params(), chestnut_available and not recovery_small_only and not jetlink_adapter.link_on(), demo=demo)
-  parallax = None
+  parallax = parallax_armed = None
+  try:
+    from openpilot.starpilot.car.rivian.fsd.parallax_modeld import arm as arm_parallax
+    parallax_armed = arm_parallax(Params(), chestnut_available and not recovery_small_only and not jetlink_adapter.link_on(), demo=demo)
+  except Exception:
+    cloudlog.exception("Parallax: not armed; the StarPilot model drives")
   if parallax_armed is not None:
     chestnut_available = False
   selection = resolve_runtime(chestnut_available=chestnut_available and not recovery_small_only, randomize=not recovery_small_only)
