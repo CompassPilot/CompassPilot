@@ -15,6 +15,7 @@ import numpy as np
 
 from openpilot.starpilot.car.rivian.fsd import parallax_gate
 from openpilot.starpilot.car.rivian.fsd.parallax_drive import Frame, ParallaxDrive, cut_side, load_head
+from openpilot.starpilot.car.rivian.fsd.parallax_wire import Reason
 
 DT_MDL = 0.05
 # parallax-v3 modeld: LAT_SMOOTH_SECONDS = 0, LONG_SMOOTH_SECONDS = 0.3, plus the frame delay and half a frame
@@ -74,27 +75,47 @@ def arm(params, chestnut: bool, *, demo: bool = False, log=None, cp=None, head_d
 
 
 class ModeldParallax:
+  """Nothing here raises into modeld: a hook that fails switches the head off for the rest of the drive, and modeld goes
+  on publishing its own model's action. (A modeld that dies restarts with the toggle still on.)"""
+
   def __init__(self, drive: ParallaxDrive, cp):
     self.drive = drive
     self.long_delay = float(cp.longitudinalActuatorDelay)
     self.rpy = None
     self.strips = None
-    self.model_action = (0., 0., False)
+    self.cameras_match = False
+    self.model_action = None
+
+  def _failed(self, where: str) -> None:
+    try:
+      if self.drive.log is not None:
+        self.drive.log.exception(f'Parallax: modeld hook {where} failed')
+      self.drive.disable(Reason.EXCEPTION, where)
+    except Exception:
+      pass
 
   def calibration(self, rpy, wide_intrinsics) -> None:
     """modeld's calibration update: the side strips are cut for this calibration from the wide camera."""
-    self.rpy = rpy
-    if wide_intrinsics is not None and self.strips is None:
-      try:
+    try:
+      self.rpy = rpy
+      if wide_intrinsics is not None and self.strips is None:
         from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
         self.strips = SideStrips(wide_intrinsics)
-      except Exception:
-        self.strips = None
+    except Exception:
+      self.strips = None   # the head runs without its side view
 
   def start_frame(self, sm, meta_main, meta_extra, buf_main, buf_extra, tfm_main, tfm_extra, *, paired: bool, calibrated: bool,
                   received: float, lane_desire: int, traffic_convention, dropped_frames: int = 0) -> None:
     """Before modeld's own model runs. lane_desire: DesireHelper.desire (Big gets lane changes only, never a turn desire or
     its re-sent pulse: the head reads the blinkers itself)."""
+    try:
+      self._start_frame(sm, meta_main, meta_extra, buf_main, buf_extra, tfm_main, tfm_extra, paired, calibrated, received,
+                        lane_desire, traffic_convention, dropped_frames)
+    except Exception:
+      self._failed('start_frame')
+
+  def _start_frame(self, sm, meta_main, meta_extra, buf_main, buf_extra, tfm_main, tfm_extra, paired, calibrated, received,
+                   lane_desire, traffic_convention, dropped_frames) -> None:
     car_state, controls = sm['carState'], sm['controlsState']
     self.cameras_match = bool(paired and abs(meta_main.timestamp_sof - meta_extra.timestamp_sof) <= CAMERA_SYNC_NS)
     valid = bool(self.cameras_match and calibrated and sm.all_checks(['carState', 'controlsState']) and
@@ -121,7 +142,10 @@ class ModeldParallax:
     def hook():
       if after_enqueue is not None:
         after_enqueue()
-      self.drive.in_wait(side)
+      try:
+        self.drive.in_wait(side)
+      except Exception:
+        self._failed('in_wait')
     return hook
 
   def publish(self, model_v2):
@@ -129,21 +153,38 @@ class ModeldParallax:
     Returns the parallax_wire.Status for this frame's laneChangeAssistWire payload."""
     action = model_v2.action
     self.model_action = (float(action.desiredCurvature), float(action.desiredAcceleration), bool(action.shouldStop))
-    self.drive.finish()
-    status = self.drive.status(action)
-    command = self.drive.command()
-    if command is not None:
-      action.desiredCurvature = float(command['desiredCurvature'])
-      action.desiredAcceleration = float(command['desiredAcceleration'])
-      action.shouldStop = bool(command['shouldStop'])
-    return status
+    try:
+      self.drive.finish()
+      status = self.drive.status(action)
+      command = self.drive.command()
+      if command is not None:
+        action.desiredCurvature = float(command['desiredCurvature'])
+        action.desiredAcceleration = float(command['desiredAcceleration'])
+        action.shouldStop = bool(command['shouldStop'])
+      return status
+    except Exception:
+      self._failed('publish')
+      self._restore(action)
+      try:
+        return self.drive.status(action)   # disabled: the StarPilot model's action, and why
+      except Exception:
+        return None
+
+  def _restore(self, action) -> None:
+    if self.model_action is not None:
+      action.desiredCurvature, action.desiredAcceleration, action.shouldStop = self.model_action
 
   def unpublished(self, model_v2) -> None:
     """The status could not be encoded: this frame carries the StarPilot model's action again."""
-    action = model_v2.action
-    action.desiredCurvature, action.desiredAcceleration, action.shouldStop = self.model_action
-    self.drive.unpublished()
+    self._restore(model_v2.action)
+    try:
+      self.drive.unpublished()
+    except Exception:
+      self._failed('unpublished')
 
   def skip(self) -> None:
     """A frame modeld does not publish: the head still finishes it, so its context stays in step."""
-    self.drive.finish()
+    try:
+      self.drive.finish()
+    except Exception:
+      self._failed('skip')

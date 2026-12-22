@@ -509,6 +509,38 @@ def test_modeld_publishes_the_models_action_until_the_head_drives_then_the_heads
   assert rig.drive.command() is None
 
 
+def test_no_modeld_hook_raises_and_a_failing_hook_ends_the_head_for_the_drive(monkeypatch):
+  """modeld restarts with the toggle still on, so a hook that raised would be a crash loop."""
+  for broken in ('start_frame', 'in_wait', 'finish', 'status', 'command', 'unpublished'):
+    rig, mp = modeld_rig()
+    frame = 8000
+    for _ in range(WARMUP + 1):
+      frame += 1
+      rig.clock.t += .05
+      modeld_frame(mp, frame)
+      mp.publish(model_message())
+    assert rig.drive.state == State.ACTIVE
+    monkeypatch.setattr(rig.drive, broken, lambda *a, **k: 1 / 0)
+    rig.clock.t += .05
+    modeld_frame(mp, frame + 1)
+    message = model_message()
+    status = mp.publish(message)
+    if broken == 'unpublished':
+      mp.unpublished(message)     # modeld calls it when this status could not be encoded, so the status never went out
+    else:
+      assert status is None or not status.drives, broken
+    mp.skip()
+    mp.calibration(None, object())
+    assert message.action.to_dict() == model_message().action.to_dict(), broken   # the StarPilot model's action
+    monkeypatch.undo()
+    assert rig.drive.state == State.DISABLED and rig.big.closed, broken
+  # a carState without the fields the head reads
+  rig, mp = modeld_rig()
+  mp.start_frame({}, None, None, None, None, None, None, paired=True, calibrated=True, received=0., lane_desire=0,
+                 traffic_convention=None)
+  assert rig.drive.state == State.DISABLED
+
+
 def test_big_gets_lane_changes_only_and_comma_action_times():
   rig, mp = modeld_rig()
   desires = {0: None, 1: None, 2: None, 3: 3, 4: 4, 5: None, 6: None}   # log.Desire: turns and keeps never reach Big
@@ -526,8 +558,8 @@ def test_big_gets_lane_changes_only_and_comma_action_times():
   assert (enumerants['laneChangeLeft'], enumerants['laneChangeRight']) == pm.LANE_CHANGE_DESIRES
 
 
-@pytest.mark.parametrize('kwargs', [dict(ok=False), dict(paired=False), dict(calibrated=False), dict(sof_gap=11_000_000),
-                                    dict(curvature=math.nan)])
+@pytest.mark.parametrize('kwargs', [{'ok': False}, {'paired': False}, {'calibrated': False}, {'sof_gap': 11_000_000},
+                                    {'curvature': math.nan}])
 def test_a_frame_without_its_inputs_is_not_valid_for_the_head(kwargs):
   rig, mp = modeld_rig()
   modeld_frame(mp, 7000, **kwargs)

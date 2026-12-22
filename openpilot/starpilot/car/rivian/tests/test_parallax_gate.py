@@ -204,7 +204,7 @@ def test_a_big_process_that_does_not_start_leaves_the_normal_model(model, tmp_pa
 
 
 def test_decide_names_why_not():
-  on = dict(toggle_on=True, chestnut=True, model_path=Path('/nonexistent/model.pkl'))
+  on = {'toggle_on': True, 'chestnut': True, 'model_path': Path('/nonexistent/model.pkl')}
   assert gate.decide(R1T_XNR, **on).reason == Reason.MODEL_FILE
   assert gate.decide(R1T_XNR, **{**on, 'chestnut': False}).reason == Reason.LOAD_FAILED
   assert gate.decide(R1S_STOCK, **on) == gate.Decision(False, Reason.NONE, 'not an R1T with the angle harness')
