@@ -56,6 +56,8 @@ SAFE_ID = re.compile(r'[a-zA-Z0-9_-]{1,64}')
 PHONE_TRIP = 'phone-route.trip'
 MAX_PHONE_ROUTE = 256 * 1024
 PHONE_ROUTE_END_M = 300.
+# Other navigation systems whose destination can be followed here (Rivian: openpilot/starpilot/car/rivian/nav_sync).
+FOLLOW_SOURCES = ('rivian',)
 
 
 def valid_google_key(key: str) -> bool:
@@ -215,7 +217,10 @@ class NavigationOwner:
           not isinstance(value.get('recents', []), list)):
         raise ValueError
       if value.get('destination') is not None:
+        followed = value['destination'].get('source') if isinstance(value['destination'], dict) else None
         value['destination'] = destination(value['destination'])
+        if followed in FOLLOW_SOURCES:
+          value['destination']['source'] = followed  # only follow() writes it; destination() never copies it
       routing_revision = value.setdefault('routingRevision', value['revision'])
       if not isinstance(routing_revision, str) or SAFE_ID.fullmatch(routing_revision) is None:
         raise ValueError
@@ -1075,6 +1080,30 @@ class NavigationOwner:
     def update(doc):
       self._reject_temporary_promotion(doc, selected)
       self._navigate(doc, selected)
+    return self._change(update, expected_revision, authorized)
+
+  def follow(self, value: dict, expected_revision: str, authorized, *, source: str) -> dict:
+    """A destination taken from another navigation system the driver is already using, not chosen here.
+
+    Routed like any destination and marked with its source. It stays out of recent places, and any destination
+    chosen here afterwards replaces the mark, so unfollow() can only ever end a destination that is still the followed one.
+    """
+    if source not in FOLLOW_SOURCES:
+      raise ValidationError('Unknown navigation source')
+    selected = dict(destination(value), source=source)
+    def update(doc):
+      if not doc['enabled'] or not doc['token']:
+        raise ValidationError('Enable navigation before starting a route')
+      doc.update(destination=selected, routeChoice=0)
+    return self._change(update, expected_revision, authorized)
+
+  def unfollow(self, expected_revision: str, authorized, *, source: str) -> dict:
+    """Ends the destination follow() set for this source; refuses when the driver has chosen another since."""
+    def update(doc):
+      current = doc['destination']
+      if current is None or current.get('source') != source:
+        raise ConflictError('Navigation changed; refresh and try again')
+      doc.update(destination=None, routeChoice=0)
     return self._change(update, expected_revision, authorized)
 
   def clear(self, expected_revision: str, authorized) -> dict:
