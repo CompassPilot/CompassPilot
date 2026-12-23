@@ -26,6 +26,7 @@ builds big_driving_warp_*_tinygrad.pkl from): this fork's prebuilt big warp arti
 unpickle with the main tinygrad_repo.
 """
 import math
+from collections import deque
 import mmap
 import os
 import select
@@ -90,7 +91,8 @@ def _in_bytes(frame_size: int) -> int:
 
 
 def _out_bytes(width: int) -> int:
-  return 24 + 4 * width   # frame id (int64), status (int64), run time in ms (float64), then the row (float32)
+  # frame id (int64), status (int64), run time in ms (float64), time the answer was ready (float64), then the row (float32)
+  return 32 + 4 * width
 
 
 def slot_views(in_map, out_map, frame_size: int, width: int):
@@ -111,7 +113,8 @@ def slot_views(in_map, out_map, frame_size: int, width: int):
       'frame_id': np.ndarray((1,), np.int64, buffer=out_map, offset=base),
       'status': np.ndarray((1,), np.int64, buffer=out_map, offset=base + 8),
       'ms': np.ndarray((1,), np.float64, buffer=out_map, offset=base + 16),
-      'row': np.ndarray((width,), np.float32, buffer=out_map, offset=base + 24),
+      'done': np.ndarray((1,), np.float64, buffer=out_map, offset=base + 24),   # time.monotonic() when the answer was ready
+      'row': np.ndarray((width,), np.float32, buffer=out_map, offset=base + 32),
     })
   return ins, outs
 
@@ -152,6 +155,7 @@ class BigClient:
     self.out_map = mmap.mmap(self.out_fd, SLOTS * _out_bytes(self.width))
     self.ins, self.outs = slot_views(self.in_map, self.out_map, self.frame_size, self.width)
     self.sock, child = socket.socketpair()
+    self.taken: deque[tuple[float, float]] = deque(maxlen=40)   # (run ms, ready ms after hand-over) of the last answers
     self.busy: list[tuple[int, int, float]] = []   # (frame id, slot, time sent) of frames sent and not answered, oldest first
     fds = (self.in_fd, self.out_fd, child.fileno())
     argv = [sys.executable, '-m', MODULE, *map(str, fds), str(model_path), big, str(cam_w), str(cam_h), str(self.frame_size),
@@ -204,8 +208,11 @@ class BigClient:
 
   def _take(self, answer) -> tuple[int, int]:
     """Check an answer against the oldest frame sent and take that frame off the list. Returns (frame id, slot)."""
-    want, slot, _ = self.busy.pop(0)
+    want, slot, sent_at = self.busy.pop(0)
     got = int(self.outs[slot]['frame_id'][0])
+    # every answer, in time or late: how long the graph ran in the process, and when the answer was ready after the frame
+    # was handed over (both processes read the same monotonic clock)
+    self.taken.append((float(self.outs[slot]['ms'][0]), (float(self.outs[slot]['done'][0]) - sent_at) * 1e3))
     if answer != (want, slot) or got != want:
       raise BigError(f'Parallax Big process answered frame {answer[0]} slot {answer[1]} (row of {got}) for frame {want} slot {slot}')
     return want, slot
@@ -247,6 +254,13 @@ class BigClient:
         out = self.outs[slot]
         return out['row'].copy(), float(out['ms'][0]), int(out['status'][0])
     return None
+
+  def timing(self) -> dict | None:
+    """The last answers' timing for the log: run time in the process and time from hand-over to a ready answer, ms."""
+    if not self.taken:
+      return None
+    runs, ready = sorted(t[0] for t in self.taken), sorted(t[1] for t in self.taken)
+    return {'n': len(runs), 'run': runs[len(runs) // 2], 'run_max': runs[-1], 'ready': ready[len(ready) // 2], 'ready_max': ready[-1]}
 
   def close(self) -> None:
     if self.pid is not None:
@@ -533,6 +547,7 @@ def worker_main(argv: list[str]) -> int:
       out['row'][:] = row
     elapsed = time.monotonic() - t
     out['status'][0], out['ms'][0], out['frame_id'][0] = status, elapsed * 1e3, frame_id
+    out['done'][0] = time.monotonic()
     if not _send(sock, frame_id, slot):
       cloudlog.warning('Parallax Big process: modeld is gone (send failed)')
       return 0

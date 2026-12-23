@@ -611,7 +611,7 @@ def test_the_head_starts_on_modelds_submaster_where_the_frequency_check_of_100_h
 
 def test_the_answer_budget_fits_the_measured_big_and_the_log_says_when_frames_went_and_came_back():
   """R1T, truck on: Big answers 40.0 ms (41.2 at most) after it gets the frame; modeld hands it over ~1 ms after receipt."""
-  assert .0412 + .002 < pd.ANSWER_BUDGET <= .047      # room above the slowest measured answer, and time left to publish
+  assert .0412 + .002 < pd.ANSWER_BUDGET <= .048      # room above the slowest measured answer, and ~2 ms left to publish
   rig, mp = modeld_rig()
   frame = 9000
   for _ in range(WARMUP + 1):
@@ -621,7 +621,7 @@ def test_the_answer_budget_fits_the_measured_big_and_the_log_says_when_frames_we
     mp.publish(model_message())
   assert rig.drive.state == State.ACTIVE
   note = rig.drive.timing_note()
-  assert 'frame to Big +' in note and 'answers +' in note and f'by +{pd.ANSWER_BUDGET * 1e3:.0f} ms' in note
+  assert 'frame to Big +' in note and 'modeld asked at +' in note and 'answers +' in note and f'by +{pd.ANSWER_BUDGET * 1e3:.1f} ms' in note
   assert len(rig.drive.handed) == len(rig.drive.answered) == min(WARMUP + 1, 40)
   assert all(0 <= t <= pd.ANSWER_BUDGET for t in rig.drive.answered)
 

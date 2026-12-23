@@ -45,8 +45,11 @@ HOLD_FRAMES = 2
 # of the 50 ms frame is left for adding the row to the head and publishing, so a slow Chestnut never delays modelV2.
 # Measured on the R1T with the truck on (cameras and modeld's own model running): Big answers 40.0 ms after it gets the
 # frame (median; 41.2 at most in 1,200 frames, whatever its core or priority). modeld hands the frame over first thing,
-# about a millisecond after receipt, so answers land near 41-43 ms: .044 left no room, .046 leaves 3 ms and 4 to publish.
-ANSWER_BUDGET = .046
+# about a millisecond after receipt, so standalone answers land near 41-43 ms. In the real loop none came by .046 on three
+# starts (route 0000009b: modeld asked for the answer about 3 ms before that and moved on), so they run a few ms later
+# there, by how much is not known yet. .0475 is the last moment that still leaves modeld the ~2 ms it needs to publish
+# before the next camera frame, 50 ms after this one; every incident now logs what the answers really took.
+ANSWER_BUDGET = .0475
 # s: a side-strip cut slower than this is stored but not encoded on its frame (comma's SIDE_CUT_LIMIT)
 SIDE_CUT_LIMIT = .015
 INCIDENT_WINDOW = 60.   # s
@@ -257,6 +260,7 @@ class ParallaxDrive:
     # s after a frame's receipt: when it was handed to Big, and when Big's answer for it was read (the last 2 s of each)
     self.handed: deque[float] = deque(maxlen=40)
     self.answered: deque[float] = deque(maxlen=40)
+    self.asked: deque[float] = deque(maxlen=40)      # when modeld came to ask for Big's answer
     self.missing_run = 0           # frames in a row the head began without getting Big's row
     self.big_ms = 0.
     self.frame_error: Reason | None = None
@@ -277,7 +281,7 @@ class ParallaxDrive:
     """Off for the rest of the drive: the Big process is closed and the head is never stepped again."""
     if self.state == State.DISABLED:
       return
-    self._log('disable', f'Parallax off for the rest of the drive: {reason.name} {note}'.rstrip(), always=True)
+    self._log('disable', f'Parallax off for the rest of the drive: {reason.name} {note}'.rstrip() + self.timing_note(), always=True)
     self.state, self.reason, self.drives, self.stepping = State.DISABLED, reason, False, False
     try:
       self.session.reset()
@@ -308,9 +312,18 @@ class ParallaxDrive:
     parts = []
     if self.handed:
       parts.append(f'frame to Big +{middle(self.handed) * 1e3:.1f} ms')
+    if self.asked:
+      parts.append(f'modeld asked at +{middle(self.asked) * 1e3:.1f} ms (earliest +{min(self.asked) * 1e3:.1f})')
+    try:
+      took = self.big.timing() if hasattr(self.big, 'timing') else None
+    except Exception:
+      took = None
+    if took:
+      parts.append(f"Big ran {took['run']:.1f} ms (most {took['run_max']:.1f}) and had its answer ready {took['ready']:.1f} ms after "
+                   f"it got the frame (most {took['ready_max']:.1f}), over {took['n']} answers")
     if self.answered:
       parts.append(f'answers +{middle(self.answered) * 1e3:.1f} ms (latest +{max(self.answered) * 1e3:.1f})')
-    parts.append(f'{sum(self.late)} of the last {len(self.late)} frames without one by +{ANSWER_BUDGET * 1e3:.0f} ms')
+    parts.append(f'{sum(self.late)} of the last {len(self.late)} frames without one by +{ANSWER_BUDGET * 1e3:.1f} ms')
     return ' [' + ', '.join(parts) + ']'
 
   # ---- the frame -----------------------------------------------------------------------------------------------------------
@@ -377,6 +390,8 @@ class ParallaxDrive:
     row, late = None, False
     # only a frame the head began needs Big's row: wait for it until the budget ends. Any other answer is just taken if there
     need = self.session.early[0]
+    if need:
+      self.asked.append(self.clock() - self.received)
     try:
       answer = self.big.collect(frame.frame_id, self.received + ANSWER_BUDGET - self.clock() if need else 0.)
     except Exception as e:
