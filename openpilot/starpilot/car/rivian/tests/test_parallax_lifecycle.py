@@ -43,7 +43,10 @@ SMALL_ACTION, SMALL_SPEED = (-.6, -.25), 3.
 SLICES = {name: slice(*bounds) for name, bounds in LAYOUT.items()}
 TFM = np.stack([np.eye(3), 2 * np.eye(3)]).astype(np.float32)
 # modeld's own SubMaster: the same services, and no frequency= (so all_checks() is never true for the 100 Hz messages)
-SERVICES = re.findall(r'"(\w+)"', MODELD[MODELD.index('  sm = SubMaster(['):MODELD.index('*road_context_services])')])
+_SM = MODELD.index('  sm = SubMaster([')
+# the quoted names up to where the list's optional services start (their names are not literals in that line)
+SERVICES = re.findall(r'"(\w+)"', MODELD[_SM:MODELD.index('*', _SM)])
+assert 'carState' in SERVICES and 'controlsState' in SERVICES and 'frequency=' not in MODELD[_SM:MODELD.index('\n\n', _SM)]
 
 
 class SmallModel:
@@ -596,7 +599,7 @@ def test_a_car_state_without_the_fields_the_head_reads_ends_parallax(loop):
 
 def test_the_head_starts_on_modelds_submaster_where_the_frequency_check_of_100_hz_messages_fails(loop):
   """The first drive (route 00000098): every frame was 'inputs not valid' because all_checks() is never true in this modeld."""
-  assert 'frequency=' not in MODELD[MODELD.index('  sm = SubMaster(['):MODELD.index('*road_context_services])') + 40]
+  assert 'frequency=' not in MODELD[_SM:MODELD.index('\n\n', _SM)]
   drive = loop()
   drive.to_head()
   assert drive.drive.frame.valid is True

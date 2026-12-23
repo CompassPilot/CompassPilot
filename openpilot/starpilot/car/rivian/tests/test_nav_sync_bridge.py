@@ -419,8 +419,13 @@ def test_nothing_the_bridge_logs_or_writes_holds_the_token_a_name_or_a_position(
   assert {event for event, _ in logs} >= {"rivian_bridge.subscribed", "rivian_bridge.destination", "rivian_bridge.connection_lost",
                                           "rivian_bridge.connect_failed", "rivian_bridge.signed_out"}
   written = everything_written(tmp_path, capsys, caplog, logs)
-  for secret in (TOKEN, "33.1", "97.4", "Grandma", "VEHICLE-1"):
+  for secret in (TOKEN, "Grandma", "VEHICLE-1"):
     assert secret not in written
+  # the stop's position, also rounded: 33.1… / 97.4… standing as a number of their own, not the tail of another one
+  # (a clock value such as 1797.4 in a status file made the plain substring check fail by coincidence)
+  import re
+  for coordinate in (r"33\.1", r"97\.4"):
+    assert re.search(rf"(?<![\d.]){coordinate}", written) is None, coordinate
 
 
 def test_a_failure_inside_the_bridge_never_reaches_the_crash_reporter(tmp_path, monkeypatch, capsys, caplog):
