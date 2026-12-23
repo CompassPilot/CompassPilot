@@ -492,6 +492,70 @@ def test_standby_uses_starpilots_own_reset_of_its_small_model(monkeypatch):
   assert pm.small_history_reset(small) is prepared and seen == [small]
 
 
+# ---- what the rest of the system makes of it --------------------------------------------------------------------------------
+
+class SelfdrivedSM(dict):
+  seen = alive = valid = {'modelV2': True, 'carControl': True}
+
+
+def selfdrived_events(drive, records, *, chestnut_active):
+  """selfdrived's own big-model bookkeeping (helpers.update_big_model_status) over the modelV2.big of these frames, engaged
+  the whole time. chestnut_active: the ChestnutActive param per frame, as modeld leaves it (None) or writes it."""
+  from openpilot.selfdrive.selfdrived.helpers import update_big_model_status
+  events = []
+  sm = SelfdrivedSM(modelV2=NS(big=False), deviceState=NS(chestnutPresent=True), carControl=NS(latActive=True, longActive=True))
+  owner = NS(chestnut_active=None, sm=sm, big_model_chestnut=False, big_model_active=False, big_model_failed=False, big_model_ready_t=0.,
+             enabled=True, events=NS(add=events.append))
+  seen = []
+  for record, active in zip(records, chestnut_active, strict=True):
+    sm['modelV2'].big, owner.chestnut_active = bool(record.big), active
+    failed = update_big_model_status(owner)
+    seen.append((failed, owner.big_model_active, list(events)))
+    events.clear()
+  return seen
+
+
+def test_selfdrived_sees_a_chestnut_model_that_starts_late_and_its_own_big_model_failure(loop):
+  drive = loop(big='SlowLoad')
+  drive.to_head()
+  for _ in range(5):
+    drive.frame()
+  good = [r for r in drive.records if r.published]
+  # the load, the take-over and the head driving: no "big model" event of any kind, and the big model counts as active
+  seen = selfdrived_events(drive, good, chestnut_active=[None] * len(good))
+  assert all(not failed and events == [] for failed, _, events in seen)
+  first_big = next(i for i, r in enumerate(good) if r.big)
+  assert [active for _, active, _ in seen] == [False] * first_big + [True] * (len(good) - first_big)
+  # Big gives up: modeld's fallback writes ChestnutActive False and publishes the small model again
+  drive.frame(control=8)
+  after = [drive.frame() for _ in range(5)]
+  seen = selfdrived_events(drive, good + after, chestnut_active=[None] * len(good) + [False] * len(after))
+  failed_at = len(good)
+  assert seen[failed_at][0] and seen[failed_at][2] == [log.OnroadEvent.EventName.bigModelFailed]   # StarPilot's own soft disable
+  assert all(not failed and events == [] for failed, _, events in seen[:failed_at])
+  # ChestnutActive is never True while the small model publishes (selfdrived would call that a failed load)
+  modeld_source = MODELD[MODELD.index('def main('):]
+  assert modeld_source.count('params.put_bool("ChestnutActive", model is not None)') == 1
+  assert 'ChestnutActive' not in (ROOT / 'openpilot/starpilot/car/rivian/fsd/parallax_modeld.py').read_text()
+  assert 'ChestnutActive' not in (ROOT / 'openpilot/starpilot/car/rivian/fsd/parallax_drive.py').read_text()
+
+
+def test_the_model_status_while_big_drives_claims_no_catalog_model(loop):
+  """modeld's load receipt is retired at the take-over, so the status projection (Galaxy's model status) says the identity
+  is unavailable rather than calling the small model's receipt failed or a catalog big model loaded."""
+  from openpilot.starpilot.models.status import ModelHealth, ModelLoad, ModelOutput, ModelProcess, ModelVariant, project_status
+  drive = loop()
+  drive.to_big()
+  assert drive.receipts == [(None, 'chestnut', None)]            # receipt_owner.loaded(None, CHESTNUT): no prepared artifact
+  now = 10_000_000_000
+  process = ModelProcess(77, 5, True)
+  fresh_big = ModelOutput(now - 10_000_000, True, now - 10_000_000, True, True, None)
+  assert project_status(None, process, None, fresh_big, now).health == ModelHealth.IDENTITY_UNAVAILABLE
+  # had the small model's receipt been left in place, the same output would read as a failed model
+  small = ModelLoad(77, 5, now - 1_000_000_000, project_status(None, process, None, fresh_big, now).requested_id, ModelVariant.SMALL, 'a' * 64)
+  assert project_status(None, process, small, fresh_big, now).health == ModelHealth.FAILED
+
+
 # ---- no hook raises into modeld -------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize('broken', ['start_frame', 'in_wait', 'finish', 'status', 'command', 'unpublished', 'run_big'])
