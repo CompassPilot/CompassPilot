@@ -25,6 +25,17 @@ DESIRE_LEN = 8
 CAMERA_SYNC_NS = 10_000_000
 
 
+def sources_current(sm) -> bool:
+  """carState and controlsState are arriving and valid.
+
+  parallax-v3 asks sm.all_checks() for this, on a SubMaster it builds with frequency=MODEL_RUN_FREQ. StarPilot's modeld builds
+  its SubMaster without one, so its frequency check expects these 100 Hz messages at 40 Hz or more while modeld samples them
+  once per 20 Hz camera frame: all_checks() is then never true here and the head would never start (the first drive, route
+  00000098, stayed in warm-up for that reason). Alive (a message within 0.1 s) and valid are the parts that apply."""
+  services = ['carState', 'controlsState']
+  return bool(sm.all_alive(services) and sm.all_valid(services))
+
+
 class Armed:
   """Parallax may run this drive: the head is loaded. start() launches the Big process once the camera size is known."""
 
@@ -118,7 +129,7 @@ class ModeldParallax:
                    lane_desire, traffic_convention, dropped_frames) -> None:
     car_state, controls = sm['carState'], sm['controlsState']
     self.cameras_match = bool(paired and abs(meta_main.timestamp_sof - meta_extra.timestamp_sof) <= CAMERA_SYNC_NS)
-    valid = bool(self.cameras_match and calibrated and sm.all_checks(['carState', 'controlsState']) and
+    valid = bool(self.cameras_match and calibrated and sources_current(sm) and
                  math.isfinite(controls.curvature) and math.isfinite(car_state.vEgo))
     frame = Frame(int(meta_main.frame_id), int(meta_main.timestamp_eof), float(car_state.vEgo), float(controls.curvature),
                   bool(car_state.leftBlinker), bool(car_state.rightBlinker), bool(car_state.leftBlindspot),

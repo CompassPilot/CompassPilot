@@ -453,20 +453,35 @@ def test_the_model_y_fits_are_not_in_this_fork():
 # ---- modeld's hooks -----------------------------------------------------------------------------------------------------------
 
 class SM(dict):
+  """modeld's SubMaster as it behaves on the truck: carState and controlsState are 100 Hz messages modeld samples once per
+  20 Hz frame, so the frequency part of all_checks() is false for them (StarPilot's modeld passes no frequency=)."""
+  alive = valid = None
+
+  def all_alive(self, services):
+    return all((self.alive or {}).get(s, True) for s in services)
+
+  def all_valid(self, services):
+    return all(self.ok.get(s, True) and (self.valid or {}).get(s, True) for s in services)
+
+  def all_freq_ok(self, services):
+    return not any(s in ('carState', 'controlsState', 'carControl') for s in services)
+
   def all_checks(self, services):
-    return all(self.ok.get(s, True) for s in services)
+    return self.all_alive(services) and self.all_freq_ok(services) and self.all_valid(services)
 
 
-def modeld_frame(mp, frame_id, *, desire=0, ok=True, paired=True, calibrated=True, sof_gap=0, curvature=0.):
+def modeld_frame(mp, frame_id, *, desire=0, ok=True, paired=True, calibrated=True, sof_gap=0, curvature=0., alive=None, valid=None):
   sm = SM(carState=NS(vEgo=8.5, leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False),
           controlsState=NS(curvature=curvature), driverMonitoringState=NS(isRHD=False), lateralDelay=NS(lateralDelay=.2))
   sm.ok = {'carState': ok}
+  sm.alive, sm.valid = alive, valid
   main = NS(frame_id=frame_id, timestamp_eof=frame_id * STEP_NS, timestamp_sof=frame_id * STEP_NS - 30_000_000)
   extra = NS(frame_id=frame_id, timestamp_eof=main.timestamp_eof, timestamp_sof=main.timestamp_sof + sof_gap)
   buf = NS(data=b'')
   mp.start_frame(sm, main, extra, buf, buf, np.eye(3, dtype=np.float32), 2 * np.eye(3, dtype=np.float32), paired=paired,
                  calibrated=calibrated, received=mp.drive.clock(), lane_desire=desire, traffic_convention=np.array([1., 0.]))
   mp.wait_hook(None, buf)()
+  return sm
 
 
 def modeld_rig():
@@ -567,6 +582,31 @@ def test_a_frame_without_its_inputs_is_not_valid_for_the_head(kwargs):
   rig2, mp2 = modeld_rig()
   modeld_frame(mp2, 7000)
   assert rig2.drive.frame.valid is True
+
+
+def test_the_head_starts_on_modelds_submaster_where_the_frequency_check_of_100_hz_messages_fails():
+  """The first drive (route 00000098): every frame was 'inputs not valid' because all_checks() is never true in this modeld."""
+  from openpilot.common.utils import MovingAverage  # noqa: F401  (the tracker below needs it)
+  from pathlib import Path
+  source = (Path(__file__).resolve().parents[5] / 'openpilot/cereal/messaging/__init__.py').read_text()
+  scope = {}
+  exec("from openpilot.common.utils import MovingAverage\n" +
+       source[source.index('class FrequencyTracker'):source.index('class SubMaster')], scope)
+  tracker = scope['FrequencyTracker'](100., 100., False)   # carState in a SubMaster built without frequency=
+  for k in range(400):
+    tracker.record_recv_time(1. + k * .05)                 # sampled once per 20 Hz model frame
+  assert tracker.valid is False                            # so all_checks(['carState', ...]) is False on the truck
+  modeld = (Path(__file__).resolve().parents[5] / 'openpilot/selfdrive/modeld/modeld.py').read_text()
+  submaster = modeld[modeld.index('  sm = SubMaster(['):]
+  assert 'frequency=' not in submaster[:submaster.index('\n\n')]   # if modeld ever passes one, all_checks() works again
+  rig, mp = modeld_rig()
+  modeld_frame(mp, 7100)
+  assert rig.drive.frame.valid is True
+  for field in ('alive', 'valid'):
+    for service in ('carState', 'controlsState'):
+      rig, mp = modeld_rig()
+      sm = modeld_frame(mp, 7100, **{field: {service: False}})
+      assert rig.drive.frame.valid is False, (field, service)
 
 
 def test_modeld_sends_a_frames_status_before_its_model_only_when_parallax_runs():
