@@ -43,7 +43,10 @@ MAX_BRIDGE = 2
 HOLD_FRAMES = 2
 # s from the camera frame's receipt in modeld: the latest Big's row may arrive and still be used for that frame. The rest
 # of the 50 ms frame is left for adding the row to the head and publishing, so a slow Chestnut never delays modelV2.
-ANSWER_BUDGET = .044
+# Measured on the R1T with the truck on (cameras and modeld's own model running): Big answers 40.0 ms after it gets the
+# frame (median; 41.2 at most in 1,200 frames, whatever its core or priority). modeld hands the frame over first thing,
+# about a millisecond after receipt, so answers land near 41-43 ms: .044 left no room, .046 leaves 3 ms and 4 to publish.
+ANSWER_BUDGET = .046
 # s: a side-strip cut slower than this is stored but not encoded on its frame (comma's SIDE_CUT_LIMIT)
 SIDE_CUT_LIMIT = .015
 INCIDENT_WINDOW = 60.   # s
@@ -251,6 +254,9 @@ class ParallaxDrive:
     self.incident_times: deque[float] = deque()
     self.incidents = 0
     self.late: deque[bool] = deque(maxlen=LATE_WINDOW)
+    # s after a frame's receipt: when it was handed to Big, and when Big's answer for it was read (the last 2 s of each)
+    self.handed: deque[float] = deque(maxlen=40)
+    self.answered: deque[float] = deque(maxlen=40)
     self.missing_run = 0           # frames in a row the head began without getting Big's row
     self.big_ms = 0.
     self.frame_error: Reason | None = None
@@ -290,9 +296,22 @@ class ParallaxDrive:
     self.incident_times.append(now)
     while self.incident_times and now - self.incident_times[0] > INCIDENT_WINDOW:
       self.incident_times.popleft()
-    self._log('incident', f'Parallax incident {self.incidents}: {reason.name}', always=True)
+    self._log('incident', f'Parallax incident {self.incidents}: {reason.name}{self.timing_note()}', always=True)
     if len(self.incident_times) >= MAX_INCIDENTS:
       self.disable(Reason.PERSISTENT, f'({len(self.incident_times)} incidents in {INCIDENT_WINDOW:.0f} s, last {reason.name})')
+
+  def timing_note(self) -> str:
+    """For the log: when the last frames reached Big and when its answers came back, in ms after the frame's receipt."""
+    def middle(values):
+      ordered = sorted(values)
+      return ordered[len(ordered) // 2]
+    parts = []
+    if self.handed:
+      parts.append(f'frame to Big +{middle(self.handed) * 1e3:.1f} ms')
+    if self.answered:
+      parts.append(f'answers +{middle(self.answered) * 1e3:.1f} ms (latest +{max(self.answered) * 1e3:.1f})')
+    parts.append(f'{sum(self.late)} of the last {len(self.late)} frames without one by +{ANSWER_BUDGET * 1e3:.0f} ms')
+    return ' [' + ', '.join(parts) + ']'
 
   # ---- the frame -----------------------------------------------------------------------------------------------------------
   def start_frame(self, frame: Frame, received: float, narrow, wide, tfm, desire, traffic_convention, action_t,
@@ -320,6 +339,8 @@ class ParallaxDrive:
       self.submitted = self.big.submit(frame.frame_id, narrow, wide, tfm, desire, traffic_convention, action_t)
     except Exception as e:
       self.disable(Reason.WORKER_DIED, str(e))
+    else:
+      self.handed.append(self.clock() - received)
 
   def in_wait(self, side=None, audio=None) -> None:
     """While modeld's own model runs. side: a callable returning this frame's side strips [2, 80, 80] (cut_side), or None
@@ -364,6 +385,7 @@ class ParallaxDrive:
     if answer is None:
       late = need
     else:
+      self.answered.append(self.clock() - self.received)
       row, self.big_ms, status = answer
       if status != 0:
         row = None
@@ -411,6 +433,8 @@ class ParallaxDrive:
     if self.state == State.DISABLED:
       return
     if self.drives:
+      if not drove:   # the head takes over: say when its frames reach Big and come back, at most once per LOG_EVERY
+        self._log('driving', f'Parallax head driving{self.timing_note()}')
       self.episode = Reason.NONE
       self.state, self.reason = State.ACTIVE, (lost if bridging else Reason.NONE)
     elif self.episode != Reason.NONE:

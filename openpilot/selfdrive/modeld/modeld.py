@@ -646,6 +646,17 @@ def main(demo=False):
 
     received = time.perf_counter()
     sm.update(0)
+    # Parallax first thing in the frame: Big needs 40 ms of the 50 on the Chestnut, so every millisecond before it gets the
+    # frame is one its answer arrives later (route 00000099: handed over after the work below, no answer came in time).
+    # It gets the same camera frame and lane changes only, never a turn desire or its re-sent pulse. The warp and
+    # calibration are the previous frame's when a calibration message arrives on this one.
+    if parallax is not None:
+      parallax_convention = np.zeros(2)
+      parallax_convention[int(sm["driverMonitoringState"].isRHD)] = 1
+      parallax.start_frame(sm, meta_main, meta_extra, buf_main, buf_extra, model_transform_main, model_transform_extra,
+                           paired=use_extra_client, calibrated=extrinsics_calibration_seen, received=received,
+                           lane_desire=DH.desire, traffic_convention=parallax_convention,
+                           dropped_frames=max(0, meta_main.frame_id - last_vipc_frame_id - 1))
     turn_models = (model.lateral, model.longitudinal) if isinstance(model, LaboratoryPair) else (model,)
     turn_supported = all(state.npy.get('desire') is not None and state.npy['desire'].shape[-1] == 8 for state in turn_models)
     desire = navigation_turn.select(sm, time.monotonic_ns(), DH.desire,
@@ -716,12 +727,6 @@ def main(demo=False):
     if isinstance(model, ChronosModelState) and model.has_road_context:
       inputs["speed_limit"] = model_road_context(sm, time.monotonic_ns(), SERVICE_LIST)
     inputs.update(live_personality_inputs.select(small_model if model is jetlink_model else model, sm, time.monotonic_ns()))
-
-    if parallax is not None:
-      # the same camera frame goes to the Big process; it gets lane changes only, never a turn desire or its re-sent pulse
-      parallax.start_frame(sm, meta_main, meta_extra, buf_main, buf_extra, model_transform_main, model_transform_extra,
-                           paired=use_extra_client, calibrated=extrinsics_calibration_seen, received=received,
-                           lane_desire=DH.desire, traffic_convention=traffic_convention, dropped_frames=vipc_dropped_frames)
 
     model.lat_delay = lat_delay
     model.frame_drop_ratio = frame_drop_ratio

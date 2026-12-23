@@ -609,6 +609,23 @@ def test_the_head_starts_on_modelds_submaster_where_the_frequency_check_of_100_h
       assert rig.drive.frame.valid is False, (field, service)
 
 
+def test_the_answer_budget_fits_the_measured_big_and_the_log_says_when_frames_went_and_came_back():
+  """R1T, truck on: Big answers 40.0 ms (41.2 at most) after it gets the frame; modeld hands it over ~1 ms after receipt."""
+  assert .0412 + .002 < pd.ANSWER_BUDGET <= .047      # room above the slowest measured answer, and time left to publish
+  rig, mp = modeld_rig()
+  frame = 9000
+  for _ in range(WARMUP + 1):
+    frame += 1
+    rig.clock.t += .05
+    modeld_frame(mp, frame)
+    mp.publish(model_message())
+  assert rig.drive.state == State.ACTIVE
+  note = rig.drive.timing_note()
+  assert 'frame to Big +' in note and 'answers +' in note and f'by +{pd.ANSWER_BUDGET * 1e3:.0f} ms' in note
+  assert len(rig.drive.handed) == len(rig.drive.answered) == min(WARMUP + 1, 40)
+  assert all(0 <= t <= pd.ANSWER_BUDGET for t in rig.drive.answered)
+
+
 def test_modeld_sends_a_frames_status_before_its_model_only_when_parallax_runs():
   from pathlib import Path
   modeld = (Path(__file__).resolve().parents[5] / 'openpilot/selfdrive/modeld/modeld.py').read_text()

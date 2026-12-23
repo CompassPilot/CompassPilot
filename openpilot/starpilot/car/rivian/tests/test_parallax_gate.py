@@ -290,6 +290,11 @@ def test_modeld_arms_before_it_chooses_its_models_and_every_hook_is_behind_the_a
     guarded = 'if parallax is not None' in match.group(2) or 'parallax is not None' in before[-1] or \
       any('parallax is not None' in line or 'parallax_armed is not None' in line for line in before[-3:])
     assert guarded, match.group(2)
+  # Big gets the frame first thing, straight after the frame's receipt and sm.update: on route 00000099 it got it after
+  # the turn selection and input set-up, and with Big's 40 ms no answer came back inside the budget
+  receipt = modeld.index('    received = time.perf_counter()\n    sm.update(0)\n')
+  assert receipt < modeld.index('parallax.start_frame(') < modeld.index('desire = navigation_turn.select(')
+  assert modeld.count('parallax.start_frame(') == 1
   # the load path of every normal model is untouched: Parallax never goes through load_oob or the runtime bridge here
   assert modeld.count('load_oob(') == 1 and 'parallax_big' not in modeld and 'TappedBig' not in modeld
 
