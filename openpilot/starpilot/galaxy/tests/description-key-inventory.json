@@ -105,6 +105,7 @@
   "RivianAngleSpeedControl",
   "RivianEnhancedTurns",
   "RivianLaneGuard",
+  "RivianNavSync",
   "RivianNavTurnPrompts",
   "RivianParallaxDrive",
   "RivianWakeBootsComma",

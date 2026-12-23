@@ -153,6 +153,7 @@ DESCRIPTIONS = {
   'RivianEnhancedTurns': 'Starts signalled low-speed turns on the Rivian a little later and wider, to keep the rear wheels off the inside curb.',
   'RivianNavTurnPrompts': 'Chimes and asks you to signal before each turn, exit or fork on a StarPilot route; your blinker confirms the turn.',
   'RivianParallaxDrive': "Experimental: comma's Parallax head steers and sets the acceleration on the R1T from the big driving model on the Chestnut; the normal model drives whenever it cannot.",
+  'RivianNavSync': "Follows the Rivian's own navigation: the next stop of a route started on the Rivian's screen becomes the StarPilot navigation destination.",
   'AOLBrakeBehavior': 'Chooses whether Rivian Always On Lateral keeps steering or disengages while you brake.',
   'AOLStartupBehavior': 'Chooses whether Rivian Always On Lateral arms on entering Drive or waits for an engagement or the half-up stalk.',
   'RadarRecoveryAlert': 'Play a chime and show a brief message when a radar fault clears. You must re-engage manually.',

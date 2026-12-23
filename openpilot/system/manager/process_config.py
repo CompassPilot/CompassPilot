@@ -13,6 +13,7 @@ from openpilot.starpilot.sentry_mode.preferences import enabled as sentry_enable
 from openpilot.starpilot.galaxy.camera_request import requested as camera_requested
 from openpilot.starpilot.spot_monitor.preferences import enabled as vasm_enabled
 from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH
+from openpilot.starpilot.car.rivian.nav_sync import gate as rivian_nav_sync
 
 WEBCAM = os.getenv("USE_WEBCAM") is not None
 
@@ -176,6 +177,8 @@ procs = [
   PythonProcess("ui", "openpilot.selfdrive.ui.ui", always_run, restart_on_exit=True),
   PythonProcess("navigationd", "openpilot.starpilot.navigation.runtime", always_run),
   PythonProcess("navtilesd", "openpilot.starpilot.navigation.navtilesd", always_run, enabled=platform.system() == "Linux"),
+  # Follow Rivian Navigation: onroad on a Rivian with its toggle on and a saved Rivian session; nothing otherwise.
+  PythonProcess(rivian_nav_sync.PROCESS, rivian_nav_sync.MODULE, rivian_nav_sync.should_run),
   PythonProcess("galaxy", "openpilot.starpilot.galaxy.managed", galaxy_local),
   PythonProcess(
     "galaxy_phone",

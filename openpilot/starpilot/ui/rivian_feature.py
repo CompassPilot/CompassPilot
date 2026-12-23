@@ -1,4 +1,4 @@
-"""Rivian Extreme-harness steering and Always On Lateral preferences, selected at startup."""
+"""Rivian Extreme-harness steering and Always On Lateral preferences, selected at startup, and Follow Rivian Navigation for every Rivian."""
 import math
 
 from opendbc.car.rivian.harness_aol import HARNESS_FLAGS
@@ -13,7 +13,8 @@ LANE_GUARD = 'RivianLaneGuard'
 ENHANCED_TURNS = 'RivianEnhancedTurns'
 NAV_TURN_PROMPTS = 'RivianNavTurnPrompts'  # Rivian-FSD: openpilot/starpilot/car/rivian/fsd/nav_prompt.py
 PARALLAX_DRIVE = 'RivianParallaxDrive'     # Rivian-FSD: openpilot/starpilot/car/rivian/fsd/parallax_gate.py
-KEYS = frozenset(ANGLE_KEYS + AOL_KEYS + (LANE_GUARD, ENHANCED_TURNS, NAV_TURN_PROMPTS, PARALLAX_DRIVE))
+NAV_SYNC = 'RivianNavSync'                 # every Rivian: openpilot/starpilot/car/rivian/nav_sync/gate.py
+KEYS = frozenset(ANGLE_KEYS + AOL_KEYS + (LANE_GUARD, ENHANCED_TURNS, NAV_TURN_PROMPTS, PARALLAX_DRIVE, NAV_SYNC))
 # Matches Rivian-src: whole display-unit speeds from 0 (angle at every speed) to 99.
 SPEED_MINIMUM, SPEED_MAXIMUM = 0, 99
 BRAKE_CHOICES = {b'1': 'Remain Active', b'0': 'Disengage'}
@@ -54,13 +55,37 @@ class RivianFeature:
     except (AttributeError, TypeError, ValueError):
       return None
 
+  def brand_capability(self):
+    """Any Rivian: R1T or R1S, with the stock harness or the Extreme harness."""
+    cp = self.vehicle_params()
+    try:
+      if cp is None or cp.brand != 'rivian':
+        return None
+      return (str(cp.carFingerprint), str(cp.brand), int(cp.flags), bool(cp.openpilotLongitudinalControl))
+    except (AttributeError, TypeError, ValueError):
+      return None
+
   def _metric(self):
     return read_saved(self.params, 'IsMetric', 8)[0] == b'1'
+
+  def _nav_sync_row(self, allowed, capability):
+    raw, readable = read_saved(self.params, NAV_SYNC, 8)
+    valid = readable and raw in (None, b'0', b'1')
+    return FeatureRow(NAV_SYNC, 'Follow Rivian Navigation', ('On' if raw == b'1' else 'Off') if valid else 'Invalid saved choice',
+                      source=raw, choices=('Off', 'On') if valid else (), default_value='Off',
+                      available=allowed and valid, capability=capability,
+                      reason=("When you start a route on the Rivian's screen, its next stop becomes the StarPilot navigation " +
+                              "destination, charging stops included, and changes or ends with the Rivian's route. A destination " +
+                              "you pick in StarPilot stays until the Rivian's next stop changes. Needs a Rivian sign-in " +
+                              '(Rivian navigation, on the Vehicle page), StarPilot navigation on, and internet while driving. ' +
+                              'Applies right away.') if valid else 'Invalid saved choice')
 
   def rows(self, parked):
     capability = self.capability()
     if capability is None:
-      return ()
+      brand = self.brand_capability()
+      # A Rivian on the stock harness has none of the harness preferences below, only this one.
+      return () if brand is None else (self._nav_sync_row(parked and self.authority('parked_preferences'), brand),)
     allowed = parked and self.authority('parked_preferences')
     saved = {key: read_saved(self.params, key, 8) for key in KEYS}
     rows = []
@@ -130,6 +155,7 @@ class RivianFeature:
                                        'them, or after a failure, the normal model drives. Lane Guard, lane centering and '
                                        'turn assistance do not act while it drives. Applies after the next startup.')
                                if valid else 'Invalid saved choice'))
+    rows.append(self._nav_sync_row(allowed, capability))
     for key, label, table, default, reason in (
       ('AOLBrakeBehavior', 'AOL While Braking', BRAKE_CHOICES, b'1',
        'Keep Always On Lateral steering while you brake, or disengage it with the brake pedal.'),
@@ -145,7 +171,7 @@ class RivianFeature:
     return tuple(rows)
 
   def _encode(self, key, value):
-    if key in ('RivianAngleControl', 'RivianAngleSpeedControl', LANE_GUARD, ENHANCED_TURNS, NAV_TURN_PROMPTS, PARALLAX_DRIVE):
+    if key in ('RivianAngleControl', 'RivianAngleSpeedControl', LANE_GUARD, ENHANCED_TURNS, NAV_TURN_PROMPTS, PARALLAX_DRIVE, NAV_SYNC):
       return {'Off': b'0', 'On': b'1'}.get(value)
     if key == 'RivianAngleMinimumSpeed':
       speed = _speed(value.encode()) if isinstance(value, str) else None
@@ -161,10 +187,13 @@ class RivianFeature:
         (request.expected is not None and (type(request.expected) is not bytes or len(request.expected) > 8))):
       return False
 
+    # Follow Rivian Navigation is offered on every Rivian; the rest need the harness.
+    capability = self.brand_capability if request.key == NAV_SYNC else self.capability
+
     def authorized():
       return (self.authority('parked_preferences') and bool(request.vehicle_fingerprint) and
               self.vehicle_fingerprint() == request.vehicle_fingerprint and request.capability is not None and
-              self.capability() == request.capability)
+              capability() == request.capability)
 
     result = commit_exact(self.params, key=request.key, max_bytes=8, expected=request.expected, raw=raw,
                           authorized=authorized, temp_prefix='.rivian-')
