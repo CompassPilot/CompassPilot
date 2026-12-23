@@ -1,29 +1,47 @@
-"""Parallax Driving in modeld (Rivian-FSD): comma's V4 head on the tapped Big graph, beside the StarPilot model.
+"""Parallax Driving in modeld (Rivian-FSD): comma's tapped Big graph as the driving model, with comma's V4 head on it.
 
-modeld runs its normal StarPilot model every frame exactly as without this. When Parallax is armed (parallax_gate), the same
-frame also goes to the Big process (parallax_big) and the head's forecast replaces modelV2.action for that frame. Whenever
-the head has no command, modelV2.action is the StarPilot model's own action, untouched.
+This is the arrangement StarPilot runs its own Chestnut model in: one model drives, the small model stands by. When
+Parallax is armed (parallax_gate), a drive goes through these phases:
+
+  LOAD    the Big process (parallax_big) loads on the Chestnut, an ordinary process on the load core. modeld runs its small
+          model exactly as without Parallax.
+  WARM    Big is ready. The small model still drives; every frame is also handed to Big, without waiting for the answer,
+          until Big has answered PREWARM_FRAMES frames: its history is full before it steers anything.
+  DRIVE   modeld stops running the small model. Each frame goes to Big first thing; modeld does the head's work while Big
+          runs, then waits for Big's row (run_big, which is model.run() for modeld) and builds modelV2 from Big's own
+          outputs (parallax_stock). modelV2.action is the head's command once the head has one, else Big's own action,
+          which modeld treats like any model's action.
+  OFF     Parallax is over for this drive: the Big process is ended and the small model drives. From DRIVE that is
+          modeld's own "big model failed, fall back to small": run_big raises, modeld takes the small model from the next
+          frame with an empty history, as it does for a Chestnut model.
 
 This module is modeld's side: the head (comma's ParallaxRunner on V4Context / V4Head, driven the way parallax-v3's modeld
 drives it: parallax_begin / parallax_step / parallax_hold / parallax_output, ported here as HeadSession), the per-frame order
 (ParallaxDrive) and the failure rules. It imports no messaging and no tinygrad, so it runs anywhere.
 
-Per camera frame, in modeld's order:
-  start_frame()   the Big process state, the head's continuity check, then the frame goes to the Big process
-  in_wait()       while modeld's own model runs on the GPU: cut and encode the wide camera's side strips, then the head's
-                  whole forecast (V4 reads no output of this frame's Big run: begin())
-  finish()        wait for Big's row until the frame budget ends, add it to the head's context (finish()), decide who drives
-  command()       the head's action, or None: modeld then leaves the StarPilot model's action in modelV2
+Per camera frame in DRIVE, in modeld's order:
+  start_frame()   the head's continuity check, then the frame goes to the Big process
+  in_wait()       while Big runs: cut and encode the wide camera's side strips, then the head's whole forecast (V4 reads no
+                  output of this frame's Big run: begin())
+  run_big()       wait for Big's row, check it, parse Big's own outputs for modelV2
+  finish()        add the row to the head's context (finish()), decide whether the head drives this frame
+  command()       the head's action, or None: Big's own action stays in modelV2
   status()        the parallax_wire.Status of this frame
 
-Failure rules (every one ends with the StarPilot model's action in modelV2):
+What ends Parallax for the drive (OFF), each with its numbers in the log (timing_note):
+  the Big process dead, or answering for the wrong frame
+  no answer WAIT_MAX after a frame was handed over (hung)
+  a row whose stock outputs are not finite
+  too slow for 20 Hz: more than MAX_SLOW of the last SLOW_WINDOW answers later than SLOW_MS, or more than MAX_DROPS camera
+  frames dropped by modeld within DROP_WINDOW frames
+  the placement for driving refused, the output layout unusable, or no small model standing by (Big then never drives)
+  the head failing MAX_INCIDENTS times within INCIDENT_WINDOW, or a hook of ours raising
+
+What only costs the head its command (Big's own action is published; the head warms up again):
   no command yet, or inputs missing     the head warms up (1.5 s of valid frames after a reset); not a failure
-  a frame without Big's row in time     the head's last command is held for at most HOLD_FRAMES frames, then given up; after
-                                        more than MAX_BRIDGE such frames in a row the head warms up again
+  a frame without valid inputs          the head's last command is held for at most HOLD_FRAMES frames, then given up
   an exception or a non-finite value    the head is reset and gives up its command at once
-  the Big process dead, hung or wrong   off for the rest of the drive
-  each time the head gives up a command it had, or raises, counts as an incident: MAX_INCIDENTS within INCIDENT_WINDOW
-  seconds, or more than MAX_LATE late frames in the last LATE_WINDOW, switch the head off for the rest of the drive.
+  each time the head gives up a command it had, or raises, counts as an incident
 """
 from collections import deque
 from dataclasses import dataclass
@@ -32,6 +50,8 @@ import time
 
 import numpy as np
 
+from openpilot.selfdrive.modeld.parallax.vision.taps import STOCK, WIDTH
+from openpilot.starpilot.car.rivian.fsd import parallax_stock
 from openpilot.starpilot.car.rivian.fsd.parallax_gate import HEAD_DIR, head_package
 from openpilot.starpilot.car.rivian.fsd.parallax_wire import Reason, State, Status
 
@@ -39,25 +59,42 @@ from openpilot.starpilot.car.rivian.fsd.parallax_wire import Reason, State, Stat
 # up to this many skipped or invalid frames in a row are bridged by the head's context (comma's PARALLAX_MAX_BRIDGE)
 MAX_BRIDGE = 2
 # frames the head's last command is held while a frame has no forecast (comma holds it: switching the command to another
-# model and back within 100 ms jerks the wheel). 0 gives the StarPilot model's action on the first frame without a forecast.
+# model and back within 100 ms jerks the wheel). 0 gives Big's own action on the first frame without a forecast.
 HOLD_FRAMES = 2
-# s from the camera frame's receipt in modeld: the latest Big's row may arrive and still be used for that frame. The rest
-# of the 50 ms frame is left for adding the row to the head and publishing, so a slow Chestnut never delays modelV2.
-# Measured on the R1T with the truck on (cameras and modeld's own model running): Big answers 40.0 ms after it gets the
-# frame (median; 41.2 at most in 1,200 frames, whatever its core or priority). modeld hands the frame over first thing,
-# about a millisecond after receipt, so standalone answers land near 41-43 ms. In the real loop none came by .046 on three
-# starts (route 0000009b: modeld asked for the answer about 3 ms before that and moved on), so they run a few ms later
-# there, by how much is not known yet. .0475 is the last moment that still leaves modeld the ~2 ms it needs to publish
-# before the next camera frame, 50 ms after this one; every incident now logs what the answers really took.
-ANSWER_BUDGET = .0475
+# Frames Big answers before it drives. Its feature history holds 128 frames (the graph's state_feat_q, 6.4 s): with that
+# many behind it, its first driving frame is not the output of an empty history. They run the way Big ran beside the small
+# model on the R1T before (the load core, normal priority, 51-52 ms a frame, controlsd unaffected), so about 6.6 s.
+PREWARM_FRAMES = 128
+# s after a frame was handed over: no answer by then and Big is hung. Three frame periods, nearly four times the 39 ms
+# Big takes: a row that late has already cost two camera frames, which the drop rule would not forgive either.
+WAIT_MAX = .15
+# ms from hand-over to a ready answer above which a frame cannot finish inside its 50 ms: about 1 ms passes before the
+# hand-over and modeld needs about 4 ms after the row to parse it and publish. Big alone takes 39 ms (R1T: host copy 0.7,
+# upload 12.0, warp 5.3, model 5.8, download 14.8); beside a running small model it took 50-57 ms, every frame.
+SLOW_MS = 45.
+SLOW_WINDOW = 100       # frames (5 s)
+MAX_SLOW = 10           # slow answers within SLOW_WINDOW that are forgiven: at a steady 50 ms Big is off after 0.55 s
+# Camera frames modeld may drop while Big drives. selfdrived soft-disables (modeldLagging) once modeld's filtered share of
+# dropped frames passes 1 %, which three drops close together do; one is forgiven, a second within 6.5 s is not, so Big is
+# off short of that line (the same line as Jetlink's DROP_LIMIT of 0.75 %).
+DROP_WINDOW = 130       # frames (6.5 s)
+MAX_DROPS = 1
 # s: a side-strip cut slower than this is stored but not encoded on its frame (comma's SIDE_CUT_LIMIT)
 SIDE_CUT_LIMIT = .015
 INCIDENT_WINDOW = 60.   # s
-MAX_INCIDENTS = 3       # incidents within INCIDENT_WINDOW that switch the head off for the rest of the drive
-LATE_WINDOW = 200       # frames (10 s)
-MAX_LATE = 40           # frames without Big's row in time within LATE_WINDOW that count as one more incident
+MAX_INCIDENTS = 3       # incidents within INCIDENT_WINDOW that end Parallax for the rest of the drive
 LOG_EVERY = 10.         # s between logged tracebacks of the same kind: one per frame would slow modeld down
+TIMING_EVERY = 60.      # s between the timing lines while Big drives
+TIMING_FIRST = 10.      # s after Big takes over: the first of them
 BLINKER_T = (0., 2., 4., 6., 8., 10.)   # horizons of the head's blinker forecast (runner.BLINKER_T)
+LOAD, WARM, DRIVE, OFF = 'load', 'warm', 'drive', 'off'
+
+
+class GiveUp(RuntimeError):
+  """Big cannot drive (any more). reason: a parallax_wire.Reason."""
+  def __init__(self, reason: Reason, message: str):
+    super().__init__(message)
+    self.reason = int(reason)
 
 
 @dataclass(frozen=True)
@@ -240,49 +277,84 @@ class HeadSession:
 
 
 class ParallaxDrive:
-  """modeld's Parallax object for one drive. big: a parallax_big.BigClient (or anything with its poll_ready / submit /
-  collect / close). clock: the clock of the `received` times modeld passes to start_frame."""
+  """modeld's Parallax object for one drive. big: a parallax_big.BigClient (or anything with its poll_ready / layout / warm /
+  non_finite / busy / drain / submit / collect / drive / close). clock: the clock of the `received` times modeld passes to
+  start_frame. reset_small: empties the small model's history in place (set by parallax_modeld.standby); without one Big
+  never takes over, because the small model could not start cold after it."""
 
-  def __init__(self, big, runner, *, clock=time.perf_counter, log=None):
+  def __init__(self, big, runner, *, clock=time.perf_counter, log=None, prewarm: int = PREWARM_FRAMES, reset_small=None):
     self.big = big
     self.session = HeadSession(runner)
     self.clock = clock
     self.log = log
+    self.prewarm = prewarm
+    self.reset_small = reset_small
+    self.phase = LOAD
     self.state, self.reason = State.LOADING, Reason.NONE
+    self.note = ''                 # why Parallax ended, in words
+    self.slices: dict[str, slice] | None = None
     self.frame: Frame | None = None
-    self.received = 0.
-    self.stepping = False          # the Big process is ready and this frame is given to the head
+    self.received = self.sent_at = 0.
+    self.sent = False              # this frame is with Big, as the frame it drives
+    self.ran = False               # modeld ran Big for this frame (run_big)
+    self.row = None                # Big's row of this frame, for the head
+    self.stepping = False          # this frame is given to the head
     self.drives = False
     self.episode = Reason.NONE     # why the head gave up its command, until it drives again
     self.incident_times: deque[float] = deque()
     self.incidents = 0
-    self.late: deque[bool] = deque(maxlen=LATE_WINDOW)
-    # s after a frame's receipt: when it was handed to Big, and when Big's answer for it was read (the last 2 s of each)
+    self.slow: deque[bool] = deque(maxlen=SLOW_WINDOW)
+    self.dropped: deque[int] = deque(maxlen=DROP_WINDOW)
+    self.drive_frames = 0
+    # s after a frame's receipt: when it was handed to Big, and when Big's row was in modeld (the last 2 s of each)
     self.handed: deque[float] = deque(maxlen=40)
     self.answered: deque[float] = deque(maxlen=40)
-    self.asked: deque[float] = deque(maxlen=40)      # when modeld came to ask for Big's answer
-    self.missing_run = 0           # frames in a row the head began without getting Big's row
     self.big_ms = 0.
     self.frame_error: Reason | None = None
     self.logged: dict[str, float] = {}
-    self.submitted = self.waited = False
+    self.waited = False
 
   # ---- logging -------------------------------------------------------------------------------------------------------------
-  def _log(self, kind: str, message: str, *, exception: bool = False, always: bool = False) -> None:
+  def _log(self, kind: str, message: str, *, exception: bool = False, always: bool = False, every: float = LOG_EVERY) -> None:
     now = self.clock()
-    if not always and now - self.logged.get(kind, -math.inf) < LOG_EVERY:
+    if not always and now - self.logged.get(kind, -math.inf) < every:
       return
     self.logged[kind] = now
     if self.log is not None:
       (self.log.exception if exception else self.log.warning)(message)
 
+  def timing_note(self) -> str:
+    """For the log: when the last frames reached Big, what Big took, and when its rows were in modeld."""
+    def middle(values):
+      ordered = sorted(values)
+      return ordered[len(ordered) // 2]
+    parts = []
+    if self.handed:
+      parts.append(f'frame to Big +{middle(self.handed) * 1e3:.1f} ms after receipt')
+    try:
+      took = self.big.timing() if hasattr(self.big, 'timing') else None
+    except Exception:
+      took = None
+    if took:
+      parts.append(f"Big ran {took['run']:.1f} ms (most {took['run_max']:.1f}) and had its answer ready {took['ready']:.1f} ms after "
+                   f"it got the frame (most {took['ready_max']:.1f}), over {took['n']} answers")
+    if self.answered:
+      parts.append(f'row in modeld +{middle(self.answered) * 1e3:.1f} ms after receipt (latest +{max(self.answered) * 1e3:.1f})')
+    if self.phase == DRIVE or self.drive_frames:
+      parts.append(f'{sum(self.slow)} of the last {len(self.slow)} answers later than {SLOW_MS:.0f} ms, {sum(self.dropped)} camera frames '
+                   f'dropped in the last {len(self.dropped)}, {self.drive_frames} frames driven')
+    return ' [' + ', '.join(parts) + ']' if parts else ''
+
   # ---- failure rules -------------------------------------------------------------------------------------------------------
   def disable(self, reason: Reason, note: str = '') -> None:
-    """Off for the rest of the drive: the Big process is closed and the head is never stepped again."""
-    if self.state == State.DISABLED:
+    """Parallax is over for this drive: the Big process is taken off its placement and ended, the head is never stepped
+    again. If Big was the driving model, modeld's next model.run() raises and modeld goes back to its small model."""
+    if self.phase == OFF:
       return
-    self._log('disable', f'Parallax off for the rest of the drive: {reason.name} {note}'.rstrip() + self.timing_note(), always=True)
-    self.state, self.reason, self.drives, self.stepping = State.DISABLED, reason, False, False
+    was = self.phase
+    self._log('disable', f'Parallax off for the rest of the drive ({was}): {reason.name} {note}'.rstrip() + self.timing_note(), always=True)
+    self.phase, self.state, self.reason, self.drives, self.stepping, self.sent = OFF, State.DISABLED, reason, False, False, False
+    self.note = note
     try:
       self.session.reset()
       self.session.hold(None, 0)
@@ -292,6 +364,10 @@ class ParallaxDrive:
       self.big.close()
     except Exception:
       pass
+
+  def _give_up(self, error: Exception, default: Reason) -> None:
+    reason = getattr(error, 'reason', None)
+    self.disable(Reason(reason) if reason in tuple(Reason) else default, str(error))
 
   def incident(self, reason: Reason) -> None:
     now = self.clock()
@@ -304,61 +380,92 @@ class ParallaxDrive:
     if len(self.incident_times) >= MAX_INCIDENTS:
       self.disable(Reason.PERSISTENT, f'({len(self.incident_times)} incidents in {INCIDENT_WINDOW:.0f} s, last {reason.name})')
 
-  def timing_note(self) -> str:
-    """For the log: when the last frames reached Big and when its answers came back, in ms after the frame's receipt."""
-    def middle(values):
-      ordered = sorted(values)
-      return ordered[len(ordered) // 2]
-    parts = []
-    if self.handed:
-      parts.append(f'frame to Big +{middle(self.handed) * 1e3:.1f} ms')
-    if self.asked:
-      parts.append(f'modeld asked at +{middle(self.asked) * 1e3:.1f} ms (earliest +{min(self.asked) * 1e3:.1f})')
+  # ---- the phases ----------------------------------------------------------------------------------------------------------
+  def _loaded(self) -> bool:
+    """LOAD: True on the frame the Big process is ready and its output layout is one modeld can publish from."""
+    if not self.big.poll_ready():
+      return False
     try:
-      took = self.big.timing() if hasattr(self.big, 'timing') else None
-    except Exception:
-      took = None
-    if took:
-      parts.append(f"Big ran {took['run']:.1f} ms (most {took['run_max']:.1f}) and had its answer ready {took['ready']:.1f} ms after "
-                   f"it got the frame (most {took['ready_max']:.1f}), over {took['n']} answers")
-    if self.answered:
-      parts.append(f'answers +{middle(self.answered) * 1e3:.1f} ms (latest +{max(self.answered) * 1e3:.1f})')
-    parts.append(f'{sum(self.late)} of the last {len(self.late)} frames without one by +{ANSWER_BUDGET * 1e3:.1f} ms')
-    return ' [' + ', '.join(parts) + ']'
+      self.slices = parallax_stock.check_layout(self.big.layout)
+    except ValueError as e:
+      raise GiveUp(Reason.LOAD_FAILED, str(e)) from None
+    self.phase = WARM
+    self._log('ready', f'Parallax: Big is ready; it drives after {self.prewarm} answered frames', always=True)
+    return True
+
+  def _warmed(self) -> tuple[bool, bool]:
+    """WARM: (Big may take over on this frame, this frame still goes to it for its history)."""
+    self.big.drain()
+    self.big.free()   # raises when a frame it was sent has had no answer for HUNG_TIMEOUT
+    if self.big.non_finite:
+      raise GiveUp(Reason.NON_FINITE, 'Big gave a row with non-finite stock outputs before it drove')
+    enough = self.big.warm >= self.prewarm
+    # with enough frames behind it nothing more is sent, so Big is idle when it is moved and gets its first driving frame
+    return enough and not self.big.busy, not enough
+
+  def _take_over(self) -> None:
+    """WARM -> DRIVE, on modeld's thread at the start of a frame: Big, which is idle, gets the placement it drives with.
+    A placement that is refused leaves the small model driving, untouched."""
+    if self.reset_small is None:
+      raise GiveUp(Reason.LOAD_FAILED, 'no small model stands by with an empty history')
+    before = self.timing_note()   # what its frames took beside the running small model
+    placed, how = self.big.drive()
+    if not placed:
+      raise GiveUp(Reason.LOAD_FAILED, f'Big could not be placed to drive: {how}')
+    self.phase, self.state, self.reason = DRIVE, State.WARMUP, Reason.NONE
+    self.slow.clear()
+    self.dropped.clear()
+    self.logged['timing'] = self.clock() - TIMING_EVERY + TIMING_FIRST
+    self._log('takeover', f'Parallax: Big drives from frame {self.frame.frame_id}, the small model stands by; Big process on {how}; '
+              f'before it drove{before}', always=True)
+
+  def _stand_by(self) -> None:
+    """The small model's history is emptied once Big has its first driving frame (while Big works on it): it stands by
+    cold, as modeld's standby small model does beside a Chestnut model."""
+    try:
+      self.reset_small()
+    except Exception as e:
+      raise GiveUp(Reason.LOAD_FAILED, f'the small model could not be emptied to stand by: {type(e).__name__}: {e}') from None
 
   # ---- the frame -----------------------------------------------------------------------------------------------------------
   def start_frame(self, frame: Frame, received: float, narrow, wide, tfm, desire, traffic_convention, action_t,
                   dropped_frames: int = 0) -> None:
-    """Before modeld's own model runs. narrow / wide: the two camera buffers; tfm [2, 3, 3]: their warp transforms; desire:
+    """First thing in modeld's frame. narrow / wide: the two camera buffers; tfm [2, 3, 3]: their warp transforms; desire:
     lane changes only, not edge-detected; action_t: parallax-v3's [lateral, longitudinal] action times."""
     self.frame, self.received = frame, received
-    self.frame_error, self.big_ms, self.stepping, self.waited = None, 0., False, False
-    if self.state == State.DISABLED:
+    self.frame_error, self.big_ms, self.stepping, self.waited, self.sent, self.ran, self.row = None, 0., False, False, False, False, None
+    if self.phase == OFF:
       return
+    inputs = (frame.frame_id, narrow, wide, tfm, desire, traffic_convention, action_t)
     try:
-      ready = self.big.poll_ready()
+      if self.phase == LOAD and not self._loaded():
+        return
+      taking_over = self.phase == WARM
+      if taking_over:
+        take_over, feed = self._warmed()
+        if not take_over:
+          if feed:
+            self.big.submit(*inputs)   # not waited for: a later frame takes its answer
+          return
+        self._take_over()
+      else:
+        self.dropped.append(min(int(dropped_frames), DROP_WINDOW))
+        if sum(self.dropped) > MAX_DROPS:
+          raise GiveUp(Reason.TIMING, f'modeld dropped {sum(self.dropped)} camera frames within {len(self.dropped)} frames while Big drove')
+      self.stepping = self.session.continuity(frame)
+      if not self.big.submit(*inputs):
+        raise GiveUp(Reason.WORKER_DIED, f'Big still holds earlier frames at frame {frame.frame_id}')
+      self.sent, self.sent_at = True, self.clock()
+      self.handed.append(self.sent_at - received)
+      if taking_over:
+        self._stand_by()
     except Exception as e:
-      reason = getattr(e, 'reason', None)
-      self.disable(Reason(reason) if reason in tuple(Reason) else Reason.LOAD_FAILED, str(e))
-      return
-    if not ready:
-      self.state, self.reason = State.LOADING, Reason.NONE
-      return
-    # camera frames modeld itself dropped while Parallax runs count as late frames: Parallax must not cost the normal path
-    for _ in range(min(int(dropped_frames), LATE_WINDOW)):
-      self.late.append(True)
-    self.stepping = self.session.continuity(frame)
-    try:
-      self.submitted = self.big.submit(frame.frame_id, narrow, wide, tfm, desire, traffic_convention, action_t)
-    except Exception as e:
-      self.disable(Reason.WORKER_DIED, str(e))
-    else:
-      self.handed.append(self.clock() - received)
+      self._give_up(e, Reason.LOAD_FAILED if self.phase == LOAD else Reason.WORKER_DIED)
 
   def in_wait(self, side=None, audio=None) -> None:
-    """While modeld's own model runs. side: a callable returning this frame's side strips [2, 80, 80] (cut_side), or None
-    without a paired wide camera frame. A failed or slow cut only leaves this frame without side tokens."""
-    if not self.stepping or self.state == State.DISABLED or self.waited:
+    """While Big runs. side: a callable returning this frame's side strips [2, 80, 80] (cut_side), or None without a paired
+    wide camera frame. A failed or slow cut only leaves this frame without side tokens."""
+    if not self.stepping or self.phase != DRIVE or self.waited:
       return
     self.waited = True
     frame = self.frame
@@ -375,40 +482,57 @@ class ParallaxDrive:
       self.frame_error = failure_reason(e)
       self._log('begin', 'Parallax head forecast failed', exception=True)
 
+  def run_big(self, after_enqueue=None) -> dict:
+    """model.run() while Big drives: modeld's work for the wait (after_enqueue, which holds the head's forecast), then the
+    wait for Big's row. Returns Big's own outputs, parsed for modelV2. Raises when Big cannot give this frame: Parallax is
+    then off, and modeld falls back to its small model the way it does for a Chestnut model."""
+    try:
+      if self.phase != DRIVE or not self.sent:
+        raise GiveUp(self.reason if self.reason != Reason.NONE else Reason.WORKER_DIED,
+                     f'Parallax Big does not drive this frame: {self.reason.name} {self.note}'.rstrip())
+      self.ran = True
+      if after_enqueue is not None:
+        after_enqueue()
+      if self.phase != DRIVE:   # a hook of ours failed in the wait
+        raise GiveUp(self.reason, f'Parallax ended during the frame: {self.reason.name} {self.note}'.rstrip())
+      frame_id = self.frame.frame_id
+      answer = self.big.collect(frame_id, self.sent_at + WAIT_MAX - self.clock())
+      if answer is None:
+        raise GiveUp(Reason.WORKER_DIED, f'Big gave no answer for frame {frame_id} within {WAIT_MAX * 1e3:.0f} ms')
+      row, self.big_ms, status, ready_ms = answer
+      self.answered.append(self.clock() - self.received)
+      self.drive_frames += 1
+      if status != 0 or row.shape != (WIDTH,) or not np.isfinite(row[:STOCK]).all():
+        raise GiveUp(Reason.NON_FINITE, f'Big\'s stock outputs of frame {frame_id} are not finite')
+      self.slow.append(ready_ms > SLOW_MS)
+      if sum(self.slow) > MAX_SLOW:
+        raise GiveUp(Reason.TIMING, f'{sum(self.slow)} of the last {len(self.slow)} answers came later than {SLOW_MS:.0f} ms after the '
+                     f'hand-over (this one {ready_ms:.1f} ms)')
+      outputs = parallax_stock.parse(row, self.slices)
+      self.row = row
+      self._log('timing', f'Parallax timing{self.timing_note()}', every=TIMING_EVERY)
+      return outputs
+    except Exception as e:
+      self._give_up(e, Reason.WORKER_DIED if hasattr(e, 'reason') else Reason.EXCEPTION)
+      raise
+
   def finish(self) -> bool:
-    """After modeld's own model: Big's row, the head's context, and who drives this frame. True when the head drives."""
-    if self.state == State.DISABLED:
+    """After the model ran: Big's row goes into the head's context, and who drives this frame. True when the head drives."""
+    if self.phase != DRIVE:
+      self.drives = False
+      return False
+    if not self.ran:
+      # Big has the frame but modeld ran another model: the two no longer agree on who drives
+      self.disable(Reason.EXCEPTION, 'modeld did not run Big on a frame Big drives')
       return False
     if not self.stepping:
-      self.drives = False
-      if self.state != State.LOADING:
-        self._settle(drove=self.drives_before(), lost=Reason.INPUTS)
+      drove, self.drives = self.drives_before(), False
+      self._settle(drove, lost=Reason.INPUTS)
       return False
     self.in_wait()   # a model that never called the wait hook: the forecast is made here
     frame = self.frame
     drove = self.drives_before()
-    row, late = None, False
-    # only a frame the head began needs Big's row: wait for it until the budget ends. Any other answer is just taken if there
-    need = self.session.early[0]
-    if need:
-      self.asked.append(self.clock() - self.received)
-    try:
-      answer = self.big.collect(frame.frame_id, self.received + ANSWER_BUDGET - self.clock() if need else 0.)
-    except Exception as e:
-      self.disable(Reason.WORKER_DIED, str(e))
-      return False
-    if answer is None:
-      late = need
-    else:
-      self.answered.append(self.clock() - self.received)
-      row, self.big_ms, status = answer
-      if status != 0:
-        row = None
-        self.session.reset()
-        self.frame_error = self.frame_error or Reason.NON_FINITE
-    if need:
-      self.late.append(late)
-      self.missing_run = self.missing_run + 1 if row is None else 0
+    row, self.row = self.row, None
     try:
       self.drives = self.session.finish(row, frame.valid)
     except Exception as e:
@@ -422,18 +546,7 @@ class ParallaxDrive:
       self.session.hold(None, 0)
       self.drives = False
       self.frame_error = self.frame_error or Reason.NON_FINITE
-    if self.missing_run > MAX_BRIDGE and not self.drives:
-      # more frames in a row without Big's row than the context bridges: the head starts over when the rows come back
-      self.missing_run = 0
-      self.session.reset()
-    if sum(self.late) > MAX_LATE:
-      # too many frames without Big's row: the head would mostly read held inputs. One incident, and it starts over
-      self.late.clear()
-      self.session.reset()
-      self.session.hold(None, 0)
-      self.drives = False
-      self.frame_error = self.frame_error or Reason.TIMING
-    self._settle(drove, lost=Reason.TIMING if late else Reason.INPUTS, bridging=late or not frame.valid)
+    self._settle(drove, lost=Reason.INPUTS, bridging=not frame.valid)
     return self.drives
 
   def drives_before(self) -> bool:
@@ -445,7 +558,7 @@ class ParallaxDrive:
       self.incident(self.frame_error)
     elif drove and not self.drives:
       self.incident(lost)
-    if self.state == State.DISABLED:
+    if self.phase != DRIVE:
       return
     if self.drives:
       if not drove:   # the head takes over: say when its frames reach Big and come back, at most once per LOG_EVERY
@@ -458,20 +571,21 @@ class ParallaxDrive:
       self.state, self.reason = State.WARMUP, (Reason.NONE if self.frame is not None and self.frame.valid else Reason.INPUTS)
 
   def command(self) -> dict | None:
-    """The head's action for modelV2 this frame, or None: the StarPilot model's action stays."""
+    """The head's action for modelV2 this frame, or None: the driving model's own action stays."""
     return self.session.action() if self.drives and self.state == State.ACTIVE else None
 
   def unpublished(self) -> None:
-    """modeld could not encode this frame's status, so it published the StarPilot model's action: the head did not drive."""
+    """modeld could not encode this frame's status, so it published the model's own action: the head did not drive."""
     if self.drives:
       self.drives = False
       self.incident(Reason.UNPUBLISHED)
-      if self.state != State.DISABLED:
+      if self.phase == DRIVE:
         self.state, self.reason = State.FALLBACK, Reason.UNPUBLISHED
 
   def status(self, model_action) -> Status:
-    """model_action: the StarPilot model's own action of this frame (desiredCurvature, desiredAcceleration, shouldStop)."""
-    action = self.session.action() if self.state != State.DISABLED else None
+    """model_action: the driving model's own action of this frame (desiredCurvature, desiredAcceleration, shouldStop): the
+    small model's while it drives, Big's while Big does."""
+    action = self.session.action() if self.phase == DRIVE else None
     requests = self.session.requests() if action is not None else None
     def finite(value):
       return float(value) if math.isfinite(value) else 0.

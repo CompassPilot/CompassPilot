@@ -33,15 +33,25 @@ MODEL_SIZE = 766_865_004
 HEAD_DIR = ROOT / 'head'
 HEAD_WEIGHTS = 'parallax_v4.npz'
 HEAD_MANIFEST = 'parallax_v4.json'
-# Where the Big process runs, for trying placements on the truck without a rebuild. Without this file (the normal case)
-# the process is placed exactly as before: core 6, normal scheduling. Read only when Parallax is armed.
+# Where the Big process runs. While it loads and gets its first frames it is an ordinary process on LOAD_CORE: the load is
+# tens of seconds of solid CPU, and controlsd (normal priority, nice -5) shares that core and was measured to keep its
+# 100 Hz there. Once Big drives it is realtime on modeld's core, one priority above modeld (see parallax_big.place):
+#   R1T measurements with Big beside a running small model: core 6 normal 51-52 ms a frame, core 2 normal 55-57 ms, core 7
+#   realtime 53 (below modeld's 54) a steady 50.0 ms, against a 50 ms frame. Alone, Big takes 39 ms, 22 ms of it CPU on its
+#   own core, the rest blocked on the USB and the GPU. Below or level with modeld, modeld's own work in the frame runs
+#   before Big's USB steps and the two add up; one above, Big's steps come first and modeld works in the gaps.
+# PLACEMENT_PATH replaces these for trials on the truck without a rebuild: {"core", "realtime", "nice"} for the time Big
+# drives, {"load_core", "load_nice"} for the load. Read only when Parallax is armed.
 PLACEMENT_PATH = ROOT / 'placement.json'
-DEFAULT_CORE = 6
 CORES = range(8)
-# The only core a realtime Big process may share is modeld's: on the R1T a realtime process on core 6 stalled controlsd for
-# 2-4 s (controlsd runs there at normal priority), and card and selfdrived are realtime on cores 4 and 5.
+LOAD_CORE = 6
+# The only core a realtime Big process may be on is modeld's: a realtime process on core 6 stalled controlsd for 2-4 s
+# (controlsd runs there at normal priority), card and selfdrived are realtime on cores 4 and 5, plannerd and pandad on
+# core 3, and the little cores (0-3) are too slow for it.
 REALTIME_CORE = 7
-REALTIME_MAX = 54   # modeld's own priority: never above the process that feeds it
+MODELD_REALTIME = 54                    # config_realtime_process(7, 54) in modeld
+DRIVE_REALTIME = MODELD_REALTIME + 1
+REALTIME_MAX = DRIVE_REALTIME           # never further above modeld than it needs
 
 
 def applies(cp) -> bool:
@@ -121,7 +131,7 @@ def verify_model(path: Path = MODEL_PATH, *, sha256: str | None = None, stamp: P
 
 @dataclass(frozen=True)
 class Placement:
-  core: int = DEFAULT_CORE
+  core: int
   realtime: int = 0      # SCHED_FIFO priority, 0 = normal scheduling
   nice: int = 0          # only for normal scheduling; never below 0, so it never outranks another process
   note: str = 'default'
@@ -131,25 +141,33 @@ class Placement:
     return f'core {self.core}, {how} ({self.note})'
 
 
-def placement(path: Path = PLACEMENT_PATH, default_core: int = DEFAULT_CORE) -> Placement:
-  """The Big process's core and priority. Anything missing, unreadable or outside the safe set gives the default."""
-  default = Placement(core=default_core)
+LOAD = Placement(LOAD_CORE)
+DRIVE = Placement(REALTIME_CORE, DRIVE_REALTIME)
+PLACEMENT_KEYS = {'core', 'realtime', 'nice', 'load_core', 'load_nice'}
+
+
+def placement(path: Path = PLACEMENT_PATH) -> tuple[Placement, Placement]:
+  """(while it loads, while it drives): the Big process's core and priority. The file's keys replace the defaults' values;
+  a file that is unreadable, or whose result is outside the safe set, is refused as a whole."""
   try:
     if not path.is_file():
-      return default
+      return LOAD, DRIVE
     raw = json.loads(path.read_text())
-    if type(raw) is not dict or set(raw) - {'core', 'realtime', 'nice'}:
+    if type(raw) is not dict or set(raw) - PLACEMENT_KEYS:
       raise ValueError('unknown keys')
-    core, realtime, nice = raw.get('core', default_core), raw.get('realtime', 0), raw.get('nice', 0)
-    if any(type(v) is not int for v in (core, realtime, nice)) or core not in CORES:
-      raise ValueError('core, realtime and nice must be whole numbers, core 0-7')
-    if realtime and (core != REALTIME_CORE or not 1 <= realtime <= REALTIME_MAX or nice):
+    values = {'core': DRIVE.core, 'realtime': DRIVE.realtime, 'nice': DRIVE.nice, 'load_core': LOAD.core, 'load_nice': LOAD.nice} | raw
+    if any(type(v) is not int for v in values.values()) or values['core'] not in CORES or values['load_core'] not in CORES:
+      raise ValueError('every value must be a whole number, the cores 0-7')
+    if values['realtime'] and (values['core'] != REALTIME_CORE or not 1 <= values['realtime'] <= REALTIME_MAX or values['nice']):
       raise ValueError(f'realtime is only allowed on core {REALTIME_CORE}, priority 1-{REALTIME_MAX}, without nice')
-    if not 0 <= nice <= 19:
+    if not (0 <= values['nice'] <= 19 and 0 <= values['load_nice'] <= 19):
       raise ValueError('nice must be 0-19')
-    return Placement(core, realtime, nice, f'from {path.name}')
+    note = f'from {path.name}'
+    return (Placement(values['load_core'], 0, values['load_nice'], note),
+            Placement(values['core'], values['realtime'], values['nice'], note))
   except (OSError, ValueError) as e:
-    return Placement(core=default_core, note=f'default: {path.name} refused, {e}')
+    note = f'default: {path.name} refused, {e}'
+    return Placement(LOAD.core, note=note), Placement(DRIVE.core, DRIVE.realtime, note=note)
 
 
 def head_package(head_dir: Path = HEAD_DIR) -> tuple[Path, Path] | None:

@@ -372,8 +372,9 @@ def main(demo=False):
   chestnut_available = chestnut_present() or (cable_connected() and not jetlink_adapter.link_on() and not usb_host_connected())
   recovery_small_only = os.getenv("STARPILOT_MODELD_RECOVERY_SMALL_ONLY") == "1"
   # Rivian-FSD Parallax Driving (RivianParallaxDrive, default off, R1T angle harness only). Armed, it takes the Chestnut for
-  # comma's tapped Big graph in a process of its own and this modeld runs its normal small model beside it. Not armed (one
-  # param read with the toggle off), nothing in this file runs differently.
+  # comma's tapped Big graph in a process of its own; this modeld drives its normal small model until that is ready, then
+  # Big is its driving model and the small model stands by, as beside a Chestnut model. Not armed (one param read with the
+  # toggle off), nothing in this file runs differently.
   parallax = parallax_armed = None
   try:
     from openpilot.starpilot.car.rivian.fsd.parallax_modeld import arm as arm_parallax
@@ -440,7 +441,7 @@ def main(demo=False):
     CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("modeld got CarParams: %s", CP.brand)
   if parallax_armed is not None:
-    # the Big process loads beside this modeld's own model; the StarPilot model drives until the head has a command
+    # the Big process loads while this modeld's small model drives
     parallax = parallax_armed.start(cam_w, cam_h, demo=demo)
   from openpilot.starpilot.car.subaru.smoothing import read_frozen, seconds as subaru_smooth_seconds, filter_action
   subaru_smoothing = read_frozen(CP, params)
@@ -548,6 +549,9 @@ def main(demo=False):
     if jetlink_model is not None:
       from openpilot.starpilot.models.jetlink_status import start_latency_writer
       start_latency_writer(jetlink_model)
+  if parallax is not None:
+    # Parallax: the small model is prepared to stand by with an empty history for when Big takes over
+    parallax.standby(model, small_model, get_action_from_model, receipt_owner)
   params.put_bool("ChestnutLoading", False)
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting")
   release_compile_pool()
@@ -646,10 +650,9 @@ def main(demo=False):
 
     received = time.perf_counter()
     sm.update(0)
-    # Parallax first thing in the frame: Big needs 40 ms of the 50 on the Chestnut, so every millisecond before it gets the
-    # frame is one its answer arrives later (route 00000099: handed over after the work below, no answer came in time).
-    # It gets the same camera frame and lane changes only, never a turn desire or its re-sent pulse. The warp and
-    # calibration are the previous frame's when a calibration message arrives on this one.
+    # Parallax first thing in the frame: Big needs 39 ms of the 50 on the Chestnut, so every millisecond before it gets the
+    # frame is one its row arrives later. It gets the camera frame and lane changes only, never a turn desire or its
+    # re-sent pulse. The warp and calibration are the previous frame's when a calibration message arrives on this one.
     if parallax is not None:
       parallax_convention = np.zeros(2)
       parallax_convention[int(sm["driverMonitoringState"].isRHD)] = 1
@@ -657,6 +660,8 @@ def main(demo=False):
                            paired=use_extra_client, calibrated=extrinsics_calibration_seen, received=received,
                            lane_desire=DH.desire, traffic_convention=parallax_convention,
                            dropped_frames=max(0, meta_main.frame_id - last_vipc_frame_id - 1))
+      # the tapped Big from the frame it takes over (the small model then stands by); else the model as it is
+      model = parallax.driving(model)
     turn_models = (model.lateral, model.longitudinal) if isinstance(model, LaboratoryPair) else (model,)
     turn_supported = all(state.npy.get('desire') is not None and state.npy['desire'].shape[-1] == 8 for state in turn_models)
     desire = navigation_turn.select(sm, time.monotonic_ns(), DH.desire,
@@ -738,7 +743,7 @@ def main(demo=False):
                        run_count % round(ModelConstants.MODEL_RUN_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
       after_enqueue = chestnut_state.send if send_chestnut and chestnut_state is not None else None
       if parallax is not None:
-        # the head's forecast and side strips, made while this modeld's own model runs on the GPU
+        # the head's forecast and side strips, made while Big works on the frame
         after_enqueue = parallax.wait_hook(after_enqueue, buf_extra)
       if isinstance(model, CatalogModelState) and not isinstance(model, ChronosModelState):
         catalog_timing.start()
@@ -799,7 +804,7 @@ def main(demo=False):
 
       if MIN_LAT_CONTROL_SPEED < v_ego < 2.5:
         cs = sm['carState']
-        uses_accel_action = (type(model) is ModelState or
+        uses_accel_action = (type(model) is ModelState or getattr(model, 'stock_action', False) or
                              isinstance(model, CatalogModelState) and model.behavior_version in ("v15", "v16"))
         if (uses_accel_action and 'action' in model_output and
             modelv2_send.valid and sm.all_checks(['carState', 'carControl']) and sm['carControl'].latActive and
@@ -858,8 +863,9 @@ def main(demo=False):
                                      runtime_lane_policy.auto_lane_change, engaged)
       lane_status_sequence += 1
       lane_status_msg = None
-      # Parallax: while the head drives, its command replaces the action above. Lane Guard, turn follow, lane centering,
-      # the low-speed filter and the creep turn correction never see or shape it (controlsd reads this frame's status).
+      # Parallax: while the head drives, its command replaces the action above (Big's own while Big drives). Lane Guard,
+      # turn follow, lane centering, the low-speed filter and the creep turn correction never see or shape it (controlsd
+      # reads this frame's status).
       parallax_status = parallax.publish(modelv2_send.modelV2) if parallax is not None else None
       status_bytes = encode_lane_status(lane_status, parallax_status)
       if status_bytes is None and parallax is not None:

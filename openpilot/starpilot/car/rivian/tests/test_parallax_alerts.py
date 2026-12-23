@@ -140,7 +140,7 @@ def test_the_routes_prompt_wins_while_a_route_is_guiding(drive):
 
 def test_requests_are_read_only_while_the_head_drives(drive):
   assert drive.requests(status(left=.9), 1.) == ['Left Blinker Requested']
-  assert drive.requests(status(state=State.FALLBACK, reason=Reason.TIMING)) == []
+  assert drive.requests(status(state=State.FALLBACK, reason=Reason.INPUTS)) == []
   assert drive.requests(None) == []
   assert drive.requests(status(left=.9), pa.ON_TIME - 2 * DT_CTRL) == []      # starts over
 
@@ -152,15 +152,21 @@ def test_the_notice_when_the_head_takes_over_and_when_it_gives_up():
   assert [(a.alert_text_1, a.alert_text_2) for a in shown] == [('Parallax Driving', 'V4.2.10')]
   assert shown[0].event_type == pa.STATE_EVENT and d.chimes == []
   assert d.step(status(), pa.NOTICE_TIME + .1) == []
-  shown = d.step(status(state=State.FALLBACK, reason=Reason.TIMING))
-  assert [(a.alert_text_1, a.alert_text_2) for a in shown] == [('Parallax Off', 'StarPilot model driving: model too slow')]
-  d.step(status(state=State.FALLBACK, reason=Reason.TIMING), pa.NOTICE_TIME + .1)
+  shown = d.step(status(state=State.FALLBACK, reason=Reason.INPUTS))
+  # the head gave up its command: the tapped Big's own action drives until the head is back
+  assert [(a.alert_text_1, a.alert_text_2) for a in shown] == [('Parallax Off', 'Big model driving: inputs missing')]
+  d.step(status(state=State.FALLBACK, reason=Reason.INPUTS), pa.NOTICE_TIME + .1)
   assert len(d.chimes) == round(pa.CHIME_TIME / DT_CTRL) and set(d.chimes) == {'Parallax Off'}
   # warming up again is not news; driving again is
-  assert d.step(status(state=State.FALLBACK, reason=Reason.TIMING), 1.) == []
+  assert d.step(status(state=State.FALLBACK, reason=Reason.INPUTS), 1.) == []
   assert d.step(status())[0].alert_text_1 == 'Parallax Driving'
-  shown = d.step(status(state=State.DISABLED, reason=Reason.PERSISTENT))
-  assert (shown[0].alert_text_1, shown[0].alert_text_2) == ('Parallax Off', 'StarPilot model driving: too many failures')
+  # Parallax over for the drive: the small model drives, and the notice says why
+  for reason, text in ((Reason.PERSISTENT, 'too many failures'), (Reason.TIMING, 'model too slow'), (Reason.WORKER_DIED, 'model process stopped'),
+                       (Reason.NON_FINITE, 'invalid model output')):
+    d = Drive()
+    d.step(status())
+    shown = d.step(status(state=State.DISABLED, reason=reason))
+    assert (shown[0].alert_text_1, shown[0].alert_text_2) == ('Parallax Off', f'StarPilot model driving: {text}')
 
 
 def test_a_cycle_without_a_status_is_not_a_state_change(drive):

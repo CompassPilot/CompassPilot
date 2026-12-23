@@ -3,18 +3,24 @@
   arm(params, chestnut, demo)          at modeld's start, before it chooses its models. None unless every condition of
                                        parallax_gate holds and the head loads; then modeld leaves the Chestnut to Parallax
                                        and loads its normal small model.
-  Armed.start(cam_w, cam_h)            after the cameras connect: starts the Big process (it loads beside modeld's own
-                                       model; the StarPilot model drives until it is ready and the head has warmed up)
-  ModeldParallax                       the per-frame calls: calibration, start_frame, wait_hook, publish / skip, unpublished
+  Armed.start(cam_w, cam_h)            after the cameras connect: starts the Big process (it loads while modeld's small
+                                       model drives)
+  ModeldParallax                       standby (once, before modeld goes realtime), then per frame: start_frame, driving,
+                                       calibration, wait_hook, publish / skip, unpublished
+  BigModel                             what modeld holds as its `model` while the tapped Big drives
 
 With the toggle off arm() returns after one param read and modeld runs unchanged.
+
+How Big becomes modeld's driving model is the way a Chestnut model is one: `model` is an object with run(), chestnut = True
+(so modelV2.big is set and a run() that raises takes modeld's own "big model failed, fall back to small" path) and modeld's
+get_action_from_model. driving() swaps it in on the frame Big takes over; nothing swaps it out but modeld's fallback.
 """
 import math
 
 import numpy as np
 
 from openpilot.starpilot.car.rivian.fsd import parallax_gate
-from openpilot.starpilot.car.rivian.fsd.parallax_drive import Frame, ParallaxDrive, cut_side, load_head
+from openpilot.starpilot.car.rivian.fsd.parallax_drive import DRIVE, Frame, ParallaxDrive, cut_side, load_head
 from openpilot.starpilot.car.rivian.fsd.parallax_wire import Reason
 
 DT_MDL = 0.05
@@ -36,13 +42,45 @@ def sources_current(sm) -> bool:
   return bool(sm.all_alive(services) and sm.all_valid(services))
 
 
+def small_history_reset(small):
+  """Empties the small model's history in place, prepared now for the frame Big takes over: StarPilot's own reset of its
+  catalog small model (the one Jetlink hands back to the small model with). None for a model it does not know."""
+  from openpilot.starpilot.models import jetlink_adapter
+  return jetlink_adapter.adapter().small_reset(small)
+
+
+class BigModel:
+  """modeld's `model` while the tapped Big drives: what modeld reads of a ModelState.
+
+  chestnut            modelV2.big, and modeld's own fallback to the small model when run() raises
+  stock_action        its outputs hold comma's 'action' (curvature * v^2, acceleration), as modeld's own ModelState's: the
+                      creep-speed turn correction applies to it
+  npy                 no 'desire' input modeld may fill: Big gets lane changes only (start_frame), so modeld's navigation
+                      turn and the Rivian turn pulse see a model without turn desires
+  run()               the frame is already with Big (start_frame): modeld's work for the wait, then the wait for the row
+  """
+  chestnut = True
+  stock_action = True
+  vision_input_names = ('img', 'big_img')
+  lat_delay = 0.
+  frame_drop_ratio = 0.
+
+  def __init__(self, drive: ParallaxDrive, action_from_model):
+    self.drive = drive
+    self.npy: dict = {}
+    self.get_action_from_model = action_from_model   # modeld.get_action_from_model: Big's own action, smoothed as any model's
+
+  def run(self, bufs, transforms, inputs, after_enqueue=None):
+    return self.drive.run_big(after_enqueue)
+
+
 class Armed:
   """Parallax may run this drive: the head is loaded. start() launches the Big process once the camera size is known."""
 
   def __init__(self, cp, runner, log):
     self.cp, self.runner, self.log = cp, runner, log
 
-  def start(self, cam_w: int, cam_h: int, *, demo: bool = False, big=None, model_path=parallax_gate.MODEL_PATH):
+  def start(self, cam_w: int, cam_h: int, *, demo: bool = False, big=None, model_path=parallax_gate.MODEL_PATH, prewarm=None):
     """A ModeldParallax, or None when the Big process cannot be started (modeld then drives its normal model)."""
     try:
       if big is None:
@@ -52,7 +90,7 @@ class Armed:
       self.log.exception('Parallax: the Big process did not start; the StarPilot model drives')
       return None
     self.log.warning(f"Parallax: armed with head {self.runner.heads.name}, Big process loading on {getattr(big, 'placed', 'its default core')}")
-    return ModeldParallax(ParallaxDrive(big, self.runner, log=self.log), self.cp)
+    return ModeldParallax(ParallaxDrive(big, self.runner, log=self.log, **({} if prewarm is None else {'prewarm': prewarm})), self.cp)
 
 
 def arm(params, chestnut: bool, *, demo: bool = False, log=None, cp=None, head_dir=parallax_gate.HEAD_DIR,
@@ -86,8 +124,9 @@ def arm(params, chestnut: bool, *, demo: bool = False, log=None, cp=None, head_d
 
 
 class ModeldParallax:
-  """Nothing here raises into modeld: a hook that fails switches the head off for the rest of the drive, and modeld goes
-  on publishing its own model's action. (A modeld that dies restarts with the toggle still on.)"""
+  """Nothing here raises into modeld: a hook that fails ends Parallax for the rest of the drive. (A modeld that dies
+  restarts with the toggle still on.) The one thing that raises is BigModel.run(), which is how modeld learns that its
+  big model failed."""
 
   def __init__(self, drive: ParallaxDrive, cp):
     self.drive = drive
@@ -96,12 +135,46 @@ class ModeldParallax:
     self.strips = None
     self.cameras_match = False
     self.model_action = None
+    self.big_model: BigModel | None = None
+    self.receipt = None
+    self.variant = None
 
-  def _failed(self, where: str) -> None:
+  def standby(self, model, small_model, action_from_model, receipt=None, *, reset=None) -> None:
+    """Once, when modeld has loaded its models and before it goes realtime. model: what modeld drives with (its small
+    model); action_from_model: modeld.get_action_from_model; receipt: modeld's ModelReceiptOwner. Prepares the small model
+    to stand by with an empty history. If that cannot be done Parallax ends here and modeld drives as without it."""
+    try:
+      if small_model is None or model is not small_model:
+        raise ValueError('modeld does not drive its small model')
+      prepared = small_history_reset(small_model) if reset is None else reset
+      if prepared is None:
+        raise ValueError(f'no in-place history reset for a {type(small_model).__name__}')
+      from openpilot.starpilot.models.status import ModelVariant
+      self.variant = ModelVariant.CHESTNUT
+      self.receipt = receipt
+      self.big_model = BigModel(self.drive, action_from_model)
+      self.drive.reset_small = prepared
+    except Exception as e:
+      self._failed('standby', Reason.LOAD_FAILED, f'the small model cannot stand by: {type(e).__name__}: {e}')
+
+  def driving(self, model):
+    """Per frame, straight after start_frame: the model modeld runs this frame. On the frame Big takes over that is the
+    BigModel; modeld's load receipt is retired then, as at a Jetlink hand-over: what drives is not a catalog model, so
+    no catalog identity is claimed for it (modeld's own fallback writes the small model's again)."""
+    try:
+      if self.big_model is not None and model is not self.big_model and self.drive.phase == DRIVE:
+        if self.receipt is not None:
+          self.receipt.loaded(None, self.variant)
+        return self.big_model
+    except Exception:
+      self._failed('driving')
+    return model
+
+  def _failed(self, where: str, reason: Reason = Reason.EXCEPTION, note: str = '') -> None:
     try:
       if self.drive.log is not None:
         self.drive.log.exception(f'Parallax: modeld hook {where} failed')
-      self.drive.disable(Reason.EXCEPTION, where)
+      self.drive.disable(reason, note or where)
     except Exception:
       pass
 
@@ -117,7 +190,7 @@ class ModeldParallax:
 
   def start_frame(self, sm, meta_main, meta_extra, buf_main, buf_extra, tfm_main, tfm_extra, *, paired: bool, calibrated: bool,
                   received: float, lane_desire: int, traffic_convention, dropped_frames: int = 0) -> None:
-    """Before modeld's own model runs. lane_desire: DesireHelper.desire (Big gets lane changes only, never a turn desire or
+    """First thing in modeld's frame. lane_desire: DesireHelper.desire (Big gets lane changes only, never a turn desire or
     its re-sent pulse: the head reads the blinkers itself)."""
     try:
       self._start_frame(sm, meta_main, meta_extra, buf_main, buf_extra, tfm_main, tfm_extra, paired, calibrated, received,
@@ -144,7 +217,8 @@ class ModeldParallax:
                            np.asarray(traffic_convention, dtype=np.float32), action_t, dropped_frames)
 
   def wait_hook(self, after_enqueue, buf_extra):
-    """modeld's after_enqueue callback with the head's work added: it runs while modeld's own model is on the GPU."""
+    """modeld's after_enqueue callback with the head's work added: it runs while Big works on the frame (and does
+    nothing more than after_enqueue while the small model drives)."""
     side = None
     if self.strips is not None and self.rpy is not None and self.cameras_match:
       strips, rpy = self.strips, self.rpy
@@ -160,8 +234,9 @@ class ModeldParallax:
     return hook
 
   def publish(self, model_v2):
-    """A frame modeld publishes: finish the head's frame and, when the head drives, put its command in modelV2.action.
-    Returns the parallax_wire.Status for this frame's laneChangeAssistWire payload."""
+    """A frame modeld publishes: finish the head's frame and, when the head drives, put its command in modelV2.action
+    (which holds the driving model's own action: the small model's, or Big's while Big drives). Returns the
+    parallax_wire.Status for this frame's laneChangeAssistWire payload."""
     action = model_v2.action
     self.model_action = (float(action.desiredCurvature), float(action.desiredAcceleration), bool(action.shouldStop))
     try:
@@ -177,7 +252,7 @@ class ModeldParallax:
       self._failed('publish')
       self._restore(action)
       try:
-        return self.drive.status(action)   # disabled: the StarPilot model's action, and why
+        return self.drive.status(action)   # off: the model's own action, and why
       except Exception:
         return None
 
@@ -186,7 +261,7 @@ class ModeldParallax:
       action.desiredCurvature, action.desiredAcceleration, action.shouldStop = self.model_action
 
   def unpublished(self, model_v2) -> None:
-    """The status could not be encoded: this frame carries the StarPilot model's action again."""
+    """The status could not be encoded: this frame carries the model's own action again."""
     self._restore(model_v2.action)
     try:
       self.drive.unpublished()

@@ -1,13 +1,18 @@
 """The Big process and modeld's side of it (parallax_big.py), with a stand-in for the graph: no GPU and no tinygrad."""
+import ast
 import os
 import sys
 import time
+from pathlib import Path
+from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
 
 from openpilot.starpilot.car.rivian.fsd import parallax_big as pb
+from openpilot.starpilot.car.rivian.fsd import parallax_gate as gate
 from openpilot.starpilot.car.rivian.fsd.parallax_wire import Reason
+from openpilot.starpilot.car.rivian.tests.parallax_fake_big import LAYOUT
 
 TESTS = 'openpilot.starpilot.car.rivian.tests.parallax_fake_big'
 FRAME = 4096   # bytes of a camera buffer here; the truck's is 1,622,016
@@ -35,7 +40,7 @@ def submit(c, frame_id, *, narrow=1, wide=2, desire=None, traffic=(1., 0.), acti
 def big():
   c = client()
   yield c
-  c.close()
+  c.close(2.)
 
 
 def test_nothing_is_sent_or_answered_before_the_process_is_ready(big):
@@ -48,26 +53,27 @@ def test_nothing_is_sent_or_answered_before_the_process_is_ready(big):
 def test_every_input_crosses_the_shared_memory_and_the_row_comes_back(big):
   wait_ready(big)
   assert submit(big, 100, narrow=3, wide=5, desire=[0, 0, 0, 1, 0, 0, 0, 0])
-  row, ms, status = big.collect(100, 5.)
-  assert status == pb.OK and ms >= 0. and row.shape == (pb._row_width(),) and row.dtype == np.float32
+  row, ms, status, ready_ms = big.collect(100, 5.)
+  assert status == pb.OK and 0. <= ms <= ready_ms and row.shape == (pb._row_width(),) and row.dtype == np.float32
   assert row[0] == 3 * FRAME and row[1] == 5 * FRAME
   np.testing.assert_array_equal(row[2:20], TFM.ravel())
   np.testing.assert_array_equal(row[20:28], [0, 0, 0, 1, 0, 0, 0, 0])   # the rising edge
   np.testing.assert_allclose(row[28:32], [1., 0., .375, .675])
   # the desire is a one-frame pulse: held on the next frame it is not sent again
   assert submit(big, 101, desire=[0, 0, 0, 1, 0, 0, 0, 0])
-  row, _, _ = big.collect(101, 5.)
+  row = big.collect(101, 5.)[0]
   np.testing.assert_array_equal(row[20:28], np.zeros(8))
   assert row[32] == 2
 
 
-def test_a_late_answer_costs_only_its_own_frame(big):
+def test_a_frame_nobody_waits_for_costs_only_itself(big):
+  """Before Big drives its frames are sent without waiting: an answer that comes later is taken on the way."""
   wait_ready(big)
   slow = [2, 0, 0, 0, 0, 0, 0, 0]   # this frame takes 0.2 s in the process
   assert submit(big, 200, desire=slow)
-  assert big.collect(200, .02) is None            # not there within the frame budget
+  assert big.collect(200, .02) is None            # not there yet
   assert submit(big, 201, narrow=7)               # the next frame goes into the other slot
-  row, _, status = big.collect(201, 5.)           # the late answer of 200 is dropped on the way
+  row, _, status, _ = big.collect(201, 5.)        # the answer of 200 is dropped on the way
   assert status == pb.OK and row[0] == 7 * FRAME
   assert big.busy == []
   assert big.collect(200, 0.) is None             # the late frame never comes back
@@ -95,11 +101,13 @@ def test_a_non_finite_row_is_flagged_and_restarts_the_recurrent_state(big):
   assert submit(big, 500)
   assert big.collect(500, 5.)[0][32] == 1
   assert submit(big, 501, desire=[3, 0, 0, 0, 0, 0, 0, 0])
-  _, _, status = big.collect(501, 5.)
-  assert status == pb.NON_FINITE
+  assert (big.warm, big.non_finite) == (1, 0)
+  status = big.collect(501, 5.)[2]
+  assert status == pb.NON_FINITE and (big.warm, big.non_finite) == (0, 1)    # its history starts over
   assert submit(big, 502)
-  row, _, status = big.collect(502, 5.)
+  row, _, status, _ = big.collect(502, 5.)
   assert status == pb.OK and row[32] == 1     # counted from the reset
+  assert (big.warm, big.non_finite) == (1, 1)
 
 
 def test_a_run_failure_ends_the_process_and_the_client_raises(big):
@@ -123,7 +131,7 @@ def test_a_load_failure_reports_its_reason(cls, reason):
         time.sleep(.01)
     assert failure.value.reason == int(reason)
   finally:
-    c.close()
+    c.close(2.)
 
 
 def test_a_process_that_never_loads_times_out():
@@ -135,16 +143,28 @@ def test_a_process_that_never_loads_times_out():
           pytest.skip('the stand-in loaded before the first poll')
         time.sleep(0.)
   finally:
-    c.close()
+    c.close(2.)
 
 
 def test_the_process_ends_when_modeld_closes_it():
   c = client()
   wait_ready(c)
   proc = c.proc
-  c.close()
+  c.close(5.)
   assert proc.poll() is not None
   assert c.pid is None and not c.ready
+
+
+def test_closing_never_blocks_modelds_frame():
+  """On modeld's thread close() only kills: the exit is collected off the thread, even from a process that is stuck."""
+  c = client()
+  wait_ready(c)
+  assert submit(c, 1, desire=[5, 0, 0, 0, 0, 0, 0, 0])    # the process never answers this frame
+  time.sleep(.05)
+  proc, start = c.proc, time.monotonic()
+  c.close()
+  assert time.monotonic() - start < .1
+  assert proc.wait(5.) is not None
 
 
 def test_the_child_leaves_the_legacy_model_runtime_behind(monkeypatch):
@@ -175,7 +195,8 @@ def test_modeld_never_imports_the_main_tinygrad_for_parallax():
   from pathlib import Path
   root = Path(pb.__file__).parent
   imports = re.compile(r'^\s*(?:import|from)\s+(tinygrad\w*|examples)\b', re.MULTILINE)
-  for name in ('parallax_drive.py', 'parallax_modeld.py', 'parallax_gate.py', 'parallax_wire.py', 'parallax_controls.py', 'parallax_alerts.py'):
+  for name in ('parallax_drive.py', 'parallax_modeld.py', 'parallax_gate.py', 'parallax_wire.py', 'parallax_controls.py', 'parallax_alerts.py',
+               'parallax_stock.py'):
     assert not imports.search((root / name).read_text()), name
   source = (root / 'parallax_big.py').read_text()
   assert not imports.search(source[:source.index('class TappedBig')])       # the client imports none
@@ -228,3 +249,181 @@ def test_the_warp_compiled_at_load_is_the_warp_big_was_fed_with():
       luma = f[camera][src_y * stride + src_x]
       want = np.stack([luma[0::2, 0::2], luma[1::2, 0::2], luma[0::2, 1::2], luma[1::2, 1::2]])
       assert (want != image[camera, :4]).mean() < 1e-3
+
+
+# ---- the output layout, sent with READY ------------------------------------------------------------------------------------
+
+def test_the_process_sends_the_graphs_output_layout_when_it_is_ready(big):
+  assert big.layout is None
+  wait_ready(big)
+  assert big.layout == LAYOUT
+  # the first answer writes over the place the layout was sent in: it is read once, at READY
+  assert submit(big, 1)
+  assert big.collect(1, 5.) is not None and big.layout == LAYOUT
+
+
+def test_a_graph_without_a_layout_sends_none():
+  c = client('NoLayout')
+  try:
+    wait_ready(c)
+    assert c.layout is None
+  finally:
+    c.close(2.)
+  assert pb.layout_bytes(None) == b'' and pb.layout_bytes({'a': slice(0, 4, 2)}) == b''
+  assert pb.layout_bytes({'a': slice(0, 4)}) == b'{"a": [0, 4]}'
+  assert pb.layout_bytes({f'output {i}': slice(i, i + 1) for i in range(400)}) == b''     # more than a process may send
+
+
+def test_the_real_graphs_layout_is_the_one_the_stand_in_has():
+  """The tapped graph's own metadata, read from the file's head without its weights (skipped without the file)."""
+  import base64
+  import io
+  import pickle
+  import struct
+  path = Path(os.environ.get('RIVIAN_FSD_DATA', '/Users/anthonyorta/rivian-fsd-data')) / 'models' / gate.MODEL_NAME
+  if not path.is_file():
+    pytest.skip(f'no tapped graph at {path}')
+  with path.open('rb') as f:
+    unpickler = pickle.Unpickler(io.BytesIO(f.read(struct.unpack('<q', f.read(8))[0])))
+  unpickler.persistent_load = lambda pid: None
+  try:
+    jits = unpickler.load()
+  except Exception as e:   # a host whose tinygrad cannot unpickle the graph's head
+    pytest.skip(f'the graph\'s head does not unpickle here: {type(e).__name__}')
+  slices = pickle.loads(base64.b64decode(jits['metadata']['metadata']['output_slices']))
+  assert {name: (part.start, part.stop) for name, part in slices.items()} == LAYOUT
+  assert all(part.step is None for part in slices.values())
+  assert tuple(jits['output_specs']['outputs'][0]) == (1, pb._row_width())
+  assert tuple(jits['input_specs']['state_feat_q'][0])[0] == 128     # parallax_drive.PREWARM_FRAMES
+
+
+# ---- where the process runs --------------------------------------------------------------------------------------------------
+
+class Sched:
+  """The scheduling calls place() makes, recorded (macOS has none of them)."""
+
+  def __init__(self, monkeypatch, *, tids=None, limit=pb.RT_CPU_LIMIT, refuse=()):
+    self.calls, self.refuse = [], set(refuse)
+    monkeypatch.setattr(pb.os, 'sched_setaffinity', lambda tid, cores: self.call('core', tid, *sorted(cores)), raising=False)
+    monkeypatch.setattr(pb.os, 'sched_setscheduler', lambda tid, policy, param: self.call(policy, tid, param.sched_priority), raising=False)
+    monkeypatch.setattr(pb.os, 'sched_param', lambda priority: NS(sched_priority=priority), raising=False)
+    monkeypatch.setattr(pb.os, 'SCHED_FIFO', 'fifo', raising=False)
+    monkeypatch.setattr(pb.os, 'SCHED_OTHER', 'other', raising=False)
+    monkeypatch.setattr(pb.os, 'setpriority', lambda which, tid, nice: self.call('nice', tid, nice))
+    monkeypatch.setattr(pb, 'threads', lambda pid: [pid] if tids is None else [pid, *tids])
+    monkeypatch.setattr(pb, 'realtime_cpu_limit', lambda pid: limit)
+
+  def call(self, what, tid, value):
+    if what in self.refuse:
+      raise PermissionError(what)
+    self.calls.append((what, tid, value))
+
+  def take(self):
+    calls, self.calls = self.calls, []
+    return calls
+
+
+def test_the_load_placement_is_the_core_and_nothing_else(monkeypatch):
+  sched = Sched(monkeypatch)
+  assert pb.place(4321, gate.LOAD) == (True, 'core 6, normal priority, 1 thread [default]')
+  assert sched.take() == [('core', 4321, 6)]
+  assert pb.place(4321, gate.Placement(2, 0, 5, 'from placement.json'))[0]
+  assert sched.take() == [('core', 4321, 2), ('nice', 4321, 5)]
+
+
+def test_going_realtime_moves_every_thread_to_the_core_first_and_only_with_the_cpu_limit(monkeypatch):
+  sched = Sched(monkeypatch, tids=[4400, 4401])
+  ok, text = pb.place(4321, gate.DRIVE)
+  assert ok and text == 'core 7, realtime priority 55, 3 threads [default]'
+  calls = sched.take()
+  # never realtime on the load core: every thread is on core 7 before any thread is realtime
+  assert calls == [('core', tid, 7) for tid in (4321, 4400, 4401)] + [('fifo', tid, 55) for tid in (4321, 4400, 4401)]
+  # and back: normal scheduling first, then the load core
+  ok, text = pb.place(4321, gate.LOAD, demote=True)
+  assert ok and sched.take() == [('other', tid, 0) for tid in (4321, 4400, 4401)] + [('core', tid, 6) for tid in (4321, 4400, 4401)]
+  # without the kernel's limit on unbroken realtime CPU time nothing is touched
+  for limit in (None, 2 * pb.RT_CPU_LIMIT):
+    sched = Sched(monkeypatch, limit=limit)
+    ok, text = pb.place(4321, gate.DRIVE)
+    assert not ok and 'not made realtime' in text and sched.calls == []
+
+
+def test_a_refused_step_is_reported_and_never_raised(monkeypatch):
+  sched = Sched(monkeypatch, refuse={'fifo'})
+  ok, text = pb.place(4321, gate.DRIVE)
+  assert not ok and 'priority not set (PermissionError)' in text and sched.take() == [('core', 4321, 7)]
+  sched = Sched(monkeypatch, refuse={'core'})
+  ok, text = pb.place(4321, gate.DRIVE)
+  assert not ok and 'core not set (PermissionError)' in text and sched.calls == []     # no core, so no priority either
+  # a thread that ended since it was listed is not a failure; the main thread gone is
+  sched = Sched(monkeypatch, tids=[4400])
+  monkeypatch.setattr(pb.os, 'sched_setaffinity', lambda tid, cores: (_ for _ in ()).throw(ProcessLookupError()) if tid == 4400 else None)
+  assert pb.place(4321, gate.LOAD)[0]
+  monkeypatch.setattr(pb.os, 'sched_setaffinity', lambda tid, cores: (_ for _ in ()).throw(ProcessLookupError()))
+  assert not pb.place(4321, gate.LOAD)[0]
+
+
+def test_the_client_places_the_process_for_the_load_then_for_driving_then_back(monkeypatch):
+  sched = Sched(monkeypatch)
+  c = client('SlowLoad')
+  try:
+    pid = c.pid
+    assert sched.take() == [('core', pid, 6)] and c.placed == 'core 6, normal priority, 1 thread [default]'
+    assert c.drive() == (False, 'not ready') and sched.calls == []       # never while it loads
+    assert not c.realtime
+    wait_ready(c)
+    assert sched.calls == []
+    ok, text = c.drive()
+    assert ok and c.realtime and sched.take() == [('core', pid, 7), ('fifo', pid, 55)]
+  finally:
+    c.close(2.)
+  assert sched.take() == [('other', pid, 0), ('core', pid, 6)] and not c.realtime     # before it is killed
+
+
+def test_a_drive_placement_that_is_refused_is_undone(monkeypatch):
+  sched = Sched(monkeypatch, refuse={'fifo'})
+  c = client()
+  try:
+    wait_ready(c)
+    sched.take()
+    ok, text = c.drive()
+    assert not ok and not c.realtime and 'priority not set' in text
+    assert sched.take() == [('core', c.pid, 7), ('other', c.pid, 0), ('core', c.pid, 6)]
+  finally:
+    c.close(2.)
+
+
+def test_the_process_never_places_itself():
+  """It used to pin itself to a core when it started, which undid the placement modeld had just given it."""
+  tree = ast.parse(Path(pb.__file__).read_text())
+  placing = {'sched_setaffinity', 'sched_setscheduler', 'setpriority', 'nice'}
+  for node in tree.body:
+    if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name not in ('place', 'threads'):
+      names = {n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)} | {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+      assert not names & placing, node.name
+  worker = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'worker_main')
+  called = {ast.unparse(n.func) for n in ast.walk(worker) if isinstance(n, ast.Call)}
+  assert 'limit_realtime_cpu' in called and 'place' not in called
+  assert not hasattr(pb, 'WORKER_CORE')
+
+
+def test_the_realtime_cpu_limit_is_set_in_the_process_and_read_back_by_modeld(monkeypatch):
+  import types
+  calls = []
+  resource = types.ModuleType('resource')
+  resource.RLIMIT_RTTIME, resource.RLIM_INFINITY = 15, -1
+  resource.setrlimit = lambda which, limits: calls.append((which, limits))
+  resource.prlimit = lambda pid, which: (100_000, 100_000)
+  monkeypatch.setitem(sys.modules, 'resource', resource)
+  assert pb.limit_realtime_cpu() == '100 ms' and calls == [(15, (100_000, 100_000))]
+  assert pb.realtime_cpu_limit(77) == pytest.approx(.1)
+  for limits in ((-1, -1), (100_000, -1), (0, 0)):
+    resource.prlimit = lambda pid, which, limits=limits: limits
+    assert pb.realtime_cpu_limit(77) is None
+  resource.prlimit = lambda pid, which: (_ for _ in ()).throw(ProcessLookupError())
+  assert pb.realtime_cpu_limit(77) is None
+  del resource.RLIMIT_RTTIME     # a system without it (macOS)
+  assert pb.limit_realtime_cpu() == 'not set (AttributeError)' and pb.realtime_cpu_limit(77) is None
+  # two frames of nothing but CPU: far above the 22 ms a frame Big's main thread uses, below the wait modeld gives a row
+  from openpilot.starpilot.car.rivian.fsd import parallax_drive as pd
+  assert .022 * 4 < pb.RT_CPU_LIMIT <= pd.WAIT_MAX

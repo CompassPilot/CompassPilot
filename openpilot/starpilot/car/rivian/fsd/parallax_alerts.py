@@ -13,8 +13,10 @@ route's prompt wins: while the navigation prompts are on and a route is guiding,
 shown. Requests are read only while the head drives; anything else resets them.
 
 State notice: "Parallax Driving" for NOTICE_TIME when the head takes over, and "Parallax Off" with the reason and one chime
-when it gives up a command it had or is switched off for the rest of the drive. comma's "Reverse Requested" alert and its
-"Blinker seen" alert (which replaces the lane-change prompts while a head drives) are not ported.
+when it gives up a command it had (the tapped Big model's own action drives until the head is back) or when Parallax ends
+for the rest of the drive (the StarPilot small model drives; if Big was driving, selfdrived's own "Big Model Failed" comes
+with it, as for any Chestnut model that fails). comma's "Reverse Requested" alert and its "Blinker seen" alert (which
+replaces the lane-change prompts while a head drives) are not ported.
 """
 import math
 
@@ -139,7 +141,7 @@ class ParallaxAlerts:
       self.notice, self.notice_time, self.notice_chime = ('Parallax Driving', status.head_name, False), 0., 0.
     elif state == State.DISABLED or (state == State.FALLBACK and previous == State.ACTIVE):
       reason = REASON_TEXT.get(status.reason, '') if status.reason != Reason.NONE else ''
-      text = 'StarPilot model driving' + (f': {reason}' if reason else '')
+      text = ('StarPilot model driving' if state == State.DISABLED else 'Big model driving') + (f': {reason}' if reason else '')
       self.notice, self.notice_time, self.notice_chime = ('Parallax Off', text, True), 0., 0.
 
   def update(self, link, sm, cs, *, route_prompts: bool) -> list:

@@ -4,8 +4,7 @@ StarPilot's modeld runs its models on the legacy tinygrad runtime behind openpil
 refuses stock comma driving artifacts, and one process cannot hold two tinygrad versions. comma's tapped Big graph
 (big_driving_parallax_tinygrad.pkl) needs the main tinygrad_repo. So modeld never loads it: it starts this module as a
 program of its own (BigClient -> `python -m ...parallax_big`), which is the only process that opens the Chestnut, loads the
-graph with the main tinygrad_repo and runs it once per camera frame. modeld keeps running its normal StarPilot model on the
-comma's own GPU the whole time; nothing about how a normal model loads or runs changes.
+graph with the main tinygrad_repo and runs it once per camera frame.
 
 Three parts:
   TappedBig   the loader and the per-frame run (comma's parallax-v3 ModelState, reduced to the tapped graph). The process
@@ -16,15 +15,19 @@ Three parts:
   worker_main the process.
 
 Per frame modeld copies both NV12 camera buffers and the small inputs into a free slot and sends (frame id, slot). The
-process uploads them, warps and runs Big, writes the 22,040-value row into the slot and answers. modeld waits for that
-answer only until its frame budget ends (parallax_drive.ANSWER_BUDGET); a late answer is dropped and costs only its own
-frame, because the next frame goes into the other slot. A process that is dead, hung or answers for the wrong frame is
-closed and never restarted: the head is off for the rest of the drive.
+process uploads them, warps and runs Big, writes the 22,040-value row into the slot and answers. With READY the process
+also sends the graph's output layout (output_slices), so modeld can parse Big's stock outputs without opening the 767 MB
+file. A process that is dead, hung or answers for the wrong frame is closed and never restarted.
+
+Where it runs (place, parallax_gate.placement): an ordinary process on the load core while it loads and gets its first
+frames; realtime on modeld's core, one priority above modeld, once it drives. The process cannot place itself: modeld
+places it, never before READY, and only when the kernel's limit on unbroken realtime CPU time (RT_CPU_LIMIT) is in force.
 
 The warp is compiled in the process when it loads (tinygrad_repo/examples/openpilot/compile_warp.py, the function comma
 builds big_driving_warp_*_tinygrad.pkl from): this fork's prebuilt big warp artifacts are legacy-runtime files and do not
 unpickle with the main tinygrad_repo.
 """
+import json
 import math
 from collections import deque
 import mmap
@@ -45,17 +48,22 @@ MODULE = 'openpilot.starpilot.car.rivian.fsd.parallax_big'
 DEFAULT_BIG = f'{MODULE}:TappedBig'
 DEVICE = 'USB+AMD:LLVM'
 IMG_SHAPE = (2, 6, 128, 256)
-# a big core where the process is not held off: comma measured core 6 for its own encoder process on a comma four
-WORKER_CORE = 6
-LOAD_TIMEOUT = 120.     # s: SHA check, the 767 MB upload, compile and warm-up
-HUNG_TIMEOUT = .5       # s: a frame with no answer after this means the process is hung
+LOAD_TIMEOUT = 120.     # s: SHA check, the 767 MB upload, compile and warm-up (26-42 s measured on the R1T)
+HUNG_TIMEOUT = .5       # s: a frame sent without waiting for it (before Big drives) and not answered after this: hung
+# s of CPU a realtime thread of the process may use without blocking before the kernel ends the process (RLIMIT_RTTIME).
+# One priority above modeld on modeld's core, a Big thread that stopped blocking would keep modeld off the core for good,
+# and modeld could not even notice. Big's main thread uses 22 ms of CPU a frame, in pieces between USB waits; 100 ms without
+# one block is two whole frames of nothing but CPU. The process sets the limit on itself before it loads and modeld reads
+# it back before making the process realtime: without it the process stays an ordinary one and never drives.
+RT_CPU_LIMIT = .1
 PARENT_CHECK = 1.       # s: how often an idle process checks that modeld is still its parent
 STATS_FRAMES = 1200     # the process logs its run times once per this many frames (a minute)
 SLOTS = 2               # frames the process can hold: a late one and the next
 MSG = struct.Struct('<qq')   # (frame id, slot)
-READY = -1              # (READY, 0): loaded and warmed up
+READY = -1              # (READY, n): loaded and warmed up; n bytes of JSON at the start of the output memory: the layout
 FAILED = -2             # (FAILED, reason): parallax_wire.Reason of a load failure
 OK, NON_FINITE = 0, 1   # a row's status
+LAYOUT_MAX = 4096       # bytes of the layout a process may send with READY
 SHM_DIR = '/dev/shm'
 CHESTNUT_LOCKS = '/tmp/am_usb*.lock'   # tinygrad's lock of the Chestnut (runtime/support/system.py)
 CHESTNUT_FREE_TIMEOUT = 30.   # s the process waits for an earlier holder of the Chestnut to let it go
@@ -130,35 +138,109 @@ def child_env() -> dict:
   return env
 
 
-def place(pid: int, placement) -> str:
-  """Put the Big process on its core with its priority, before it starts any thread (threads inherit both). Returns what
-  was done, for the log. A step the system refuses leaves that part as the process started."""
-  done = []
+def threads(pid: int) -> list[int]:
+  """The process's threads. sched_setaffinity / sched_setscheduler act on one thread, and the process has several by the
+  time it is ready (the main thread, which does the USB work, is the one whose id is the pid)."""
   try:
-    os.sched_setaffinity(pid, {placement.core})
-    done.append(f'core {placement.core}')
-  except (AttributeError, OSError) as e:   # macOS, or a PC with fewer cores
-    done.append(f'core not set ({type(e).__name__})')
+    return sorted(int(name) for name in os.listdir(f'/proc/{pid}/task')) or [pid]
+  except (OSError, ValueError):
+    return [pid]
+
+
+def limit_realtime_cpu() -> str:
+  """In the Big process, before it loads: RT_CPU_LIMIT for every thread it will ever have. It counts only while a thread
+  is realtime, and from zero again each time the thread wakes from a block."""
   try:
-    if placement.realtime:
-      os.sched_setscheduler(pid, os.SCHED_FIFO, os.sched_param(placement.realtime))
-      done.append(f'realtime priority {placement.realtime}')
-    elif placement.nice:
-      os.setpriority(os.PRIO_PROCESS, pid, placement.nice)
-      done.append(f'nice {placement.nice}')
-    else:
-      done.append('normal priority')
-  except (AttributeError, OSError) as e:
-    done.append(f'priority not set ({type(e).__name__})')
-  return ', '.join(done) + f' [{placement.note}]'
+    import resource
+    micros = int(RT_CPU_LIMIT * 1e6)
+    resource.setrlimit(resource.RLIMIT_RTTIME, (micros, micros))
+    return f'{RT_CPU_LIMIT * 1e3:.0f} ms'
+  except (ImportError, AttributeError, OSError, ValueError) as e:
+    return f'not set ({type(e).__name__})'
+
+
+def realtime_cpu_limit(pid: int) -> float | None:
+  """The limit the kernel holds for the process, in seconds, or None when it has none (or this system cannot say)."""
+  try:
+    import resource
+    soft, hard = resource.prlimit(pid, resource.RLIMIT_RTTIME)
+    if resource.RLIM_INFINITY in (soft, hard) or min(soft, hard) <= 0:
+      return None
+    return max(soft, hard) / 1e6
+  except (ImportError, AttributeError, OSError, ValueError):
+    return None
+
+
+def _each(pid: int, tids: list[int], call) -> None:
+  for tid in tids:
+    try:
+      call(tid)
+    except ProcessLookupError:
+      if tid == pid:   # the main thread: the process is gone. Any other thread may have ended since it was listed
+        raise
+
+
+def place(pid: int, placement, *, demote: bool = False) -> tuple[bool, str]:
+  """Put every thread of the Big process on the placement's core with its priority. Returns (all of it was done, what was
+  done, for the log). Nothing raises: a step the system refuses leaves that part as it was.
+
+  Going realtime, the core comes first and the priority second, so the process is never realtime on the load core (a
+  realtime process there stalled controlsd), and it is refused outright without the kernel's limit on unbroken realtime
+  CPU time. demote=True takes a realtime process back to normal scheduling: the priority first, then the core."""
+  done, ok = [], True
+  tids = threads(pid)
+
+  def core() -> None:
+    nonlocal ok
+    try:
+      _each(pid, tids, lambda tid: os.sched_setaffinity(tid, {placement.core}))
+      done.append(f'core {placement.core}')
+    except (AttributeError, OSError) as e:   # macOS, or a PC with fewer cores
+      ok = False
+      done.append(f'core not set ({type(e).__name__})')
+
+  def priority() -> None:
+    nonlocal ok
+    try:
+      if placement.realtime:
+        _each(pid, tids, lambda tid: os.sched_setscheduler(tid, os.SCHED_FIFO, os.sched_param(placement.realtime)))
+        done.append(f'realtime priority {placement.realtime}')
+      else:
+        if demote:
+          _each(pid, tids, lambda tid: os.sched_setscheduler(tid, os.SCHED_OTHER, os.sched_param(0)))
+        if placement.nice:
+          _each(pid, tids, lambda tid: os.setpriority(os.PRIO_PROCESS, tid, placement.nice))
+        done.append(f'nice {placement.nice}' if placement.nice else 'normal priority')
+    except (AttributeError, OSError) as e:
+      ok = False
+      done.append(f'priority not set ({type(e).__name__})')
+
+  if placement.realtime:
+    limit = realtime_cpu_limit(pid)
+    if limit is None or limit > RT_CPU_LIMIT:
+      return False, f'not made realtime: the process has no limit of {RT_CPU_LIMIT * 1e3:.0f} ms on unbroken realtime CPU time [{placement.note}]'
+    core()
+    if ok:
+      priority()
+  elif demote:
+    priority()
+    core()
+  else:
+    core()
+    priority()
+  return ok, ', '.join(done) + f', {len(tids)} thread{"s" if len(tids) != 1 else ""} [{placement.note}]'
 
 
 class BigClient:
   """modeld's side of the Big process.
 
-  poll_ready()                     True once the process has loaded and warmed up, False while it loads; BigError if it failed
+  poll_ready()                     True once the process has loaded and warmed up, False while it loads; BigError if it failed.
+                                   layout is then the graph's output layout {name: (start, stop)}, or None if it sent none
   submit(frame_id, narrow, wide, tfm, desire, traffic_convention, action_t)   False when both slots still hold earlier frames
-  collect(frame_id, timeout)       (row, run ms, status) of that frame, or None when its answer is not there in time
+  drain()                          takes the answers that are there, without waiting (frames sent and not collected)
+  collect(frame_id, timeout)       (row, run ms, status, ms from hand-over to a ready answer) of that frame, or None when
+                                   its answer is not there in time
+  drive() / close()                realtime on modeld's core for the time Big drives; back to an ordinary process and ended
   Each raises BigError when the process is dead, hung or wrong; close() then ends it.
   """
 
@@ -168,6 +250,10 @@ class BigClient:
     self.width = _row_width()
     self.load_timeout = load_timeout
     self.ready = False
+    self.layout: dict[str, tuple[int, int]] | None = None
+    self.realtime = False
+    self.warm = 0        # answers in a row with finite stock outputs since the process was ready (it starts over after others)
+    self.non_finite = 0  # answers whose stock outputs were not finite
     self.pid: int | None = None
     # unnamed shared memory: files with no name in /dev/shm, gone with the last process that has them open
     self.files = [tempfile.TemporaryFile(dir=SHM_DIR if os.path.isdir(SHM_DIR) else None) for _ in range(2)]
@@ -183,15 +269,15 @@ class BigClient:
     fds = (self.in_fd, self.out_fd, child.fileno())
     argv = [sys.executable, '-m', MODULE, *map(str, fds), str(model_path), big, str(cam_w), str(cam_h), str(self.frame_size),
             '1' if power_wait else '0']
+    from openpilot.starpilot.car.rivian.fsd import parallax_gate
+    self.load_placement, self.drive_placement = parallax_gate.placement()
     try:   # the process gets the scheduling of the calling thread: modeld starts it before it goes realtime
       self.proc = subprocess.Popen(argv, env=child_env(), pass_fds=fds)
     finally:
       child.close()
     self.pid = self.proc.pid
     self.started = time.monotonic()
-    from openpilot.starpilot.car.rivian.fsd import parallax_gate
-    self.placement = parallax_gate.placement(default_core=WORKER_CORE)
-    self.placed = place(self.pid, self.placement)
+    self.placed = place(self.pid, self.load_placement)[1]
 
   def _answer(self, timeout: float):
     """The next (a, b) message from the process, or None when none came within timeout."""
@@ -218,10 +304,27 @@ class BigClient:
       return False
     if answer[0] == FAILED:
       raise BigError('Parallax Big process could not load the graph', reason=int(answer[1]))
-    if answer != (READY, 0):
+    if answer[0] != READY or not 0 <= answer[1] <= LAYOUT_MAX:
       raise BigError(f'Parallax Big process sent {answer} while loading')
+    try:
+      self.layout = {str(name): (int(a), int(b)) for name, (a, b) in json.loads(bytes(self.out_map[:answer[1]])).items()} if answer[1] else None
+    except (ValueError, TypeError, AttributeError):
+      self.layout = None
     self.ready = True
     return True
+
+  def drive(self) -> tuple[bool, str]:
+    """The placement for the time Big drives. Only once the process is ready (its load is tens of seconds of solid CPU)
+    and idle. A placement that could not be made in full is undone; (False, why) then."""
+    if not self.ready or self.pid is None:
+      return False, 'not ready'
+    ok, text = place(self.pid, self.drive_placement)
+    self.realtime = ok and bool(self.drive_placement.realtime)
+    if not ok:
+      place(self.pid, self.load_placement, demote=True)
+    else:
+      self.taken.clear()   # the timing from here on is of the frames it drives
+    return ok, text
 
   def free(self) -> bool:
     if self.busy and time.monotonic() - self.busy[0][2] > HUNG_TIMEOUT:
@@ -232,18 +335,25 @@ class BigClient:
     """Check an answer against the oldest frame sent and take that frame off the list. Returns (frame id, slot)."""
     want, slot, sent_at = self.busy.pop(0)
     got = int(self.outs[slot]['frame_id'][0])
-    # every answer, in time or late: how long the graph ran in the process, and when the answer was ready after the frame
-    # was handed over (both processes read the same monotonic clock)
+    # every answer: how long the graph ran in the process, and when the answer was ready after the frame was handed
+    # over (both processes read the same monotonic clock)
     self.taken.append((float(self.outs[slot]['ms'][0]), (float(self.outs[slot]['done'][0]) - sent_at) * 1e3))
     if answer != (want, slot) or got != want:
       raise BigError(f'Parallax Big process answered frame {answer[0]} slot {answer[1]} (row of {got}) for frame {want} slot {slot}')
+    if int(self.outs[slot]['status'][0]) == OK:
+      self.warm += 1
+    else:   # the process started Big over from an empty history
+      self.warm, self.non_finite = 0, self.non_finite + 1
     return want, slot
+
+  def drain(self) -> None:
+    while self.busy and (answer := self._answer(0.)) is not None:
+      self._take(answer)
 
   def submit(self, frame_id: int, narrow, wide, tfm, desire, traffic_convention, action_t) -> bool:
     if not self.ready:
       return False
-    while self.busy and (answer := self._answer(0.)) is not None:
-      self._take(answer)   # a late answer: its frame is over, its slot is free again
+    self.drain()   # an answer nobody waited for: its slot is free again
     if not self.free():
       return False
     slot = next(i for i in range(SLOTS) if i not in {b[1] for b in self.busy})
@@ -262,8 +372,8 @@ class BigClient:
     return True
 
   def collect(self, frame_id: int, timeout: float):
-    """(row copy, run ms, status) of frame_id, or None when its answer did not come within timeout (or the frame was never
-    sent). Answers of older frames (late ones) are read and dropped on the way."""
+    """(row copy, run ms, status, ms from hand-over to a ready answer) of frame_id, or None when its answer did not come
+    within timeout (or the frame was never sent). Answers of older frames are read and dropped on the way."""
     deadline = time.monotonic() + max(0., timeout)
     sent = any(b[0] == frame_id for b in self.busy)
     while self.busy and self.busy[0][0] <= frame_id:
@@ -274,7 +384,7 @@ class BigClient:
       want, slot = self._take(answer)
       if want == frame_id:
         out = self.outs[slot]
-        return out['row'].copy(), float(out['ms'][0]), int(out['status'][0])
+        return out['row'].copy(), float(out['ms'][0]), int(out['status'][0]), self.taken[-1][1]
     return None
 
   def timing(self) -> dict | None:
@@ -284,14 +394,24 @@ class BigClient:
     runs, ready = sorted(t[0] for t in self.taken), sorted(t[1] for t in self.taken)
     return {'n': len(runs), 'run': runs[len(runs) // 2], 'run_max': runs[-1], 'ready': ready[len(ready) // 2], 'ready_max': ready[-1]}
 
-  def close(self) -> None:
+  def close(self, wait: float = 0.) -> None:
+    """End the process. On modeld's frame thread this must not block (wait=0): the process is taken off its realtime
+    placement, killed (SIGKILL: no clean-up of the Chestnut, which can take seconds; the kernel lets go of it at exit)
+    and its exit is collected off the thread."""
     if self.pid is not None:
-      self.proc.terminate()
+      if self.realtime:
+        place(self.pid, self.load_placement, demote=True)
+        self.realtime = False
+      proc = self.proc
       try:
-        self.proc.wait(2.)
+        proc.kill()
+      except OSError:
+        pass
+      try:
+        proc.wait(wait)
       except subprocess.TimeoutExpired:
-        self.proc.kill()
-        self.proc.wait(2.)
+        import threading
+        threading.Thread(target=proc.wait, daemon=True).start()
       self.pid = None
     self.ready = False
     self.busy = []
@@ -497,6 +617,17 @@ def _send(sock: socket.socket, a: int, b: int) -> bool:
     return False
 
 
+def layout_bytes(output_slices) -> bytes:
+  """The graph's output_slices as JSON {name: [start, stop]}, or nothing when it has none modeld could use."""
+  try:
+    if not output_slices or any(part.step not in (None, 1) for part in output_slices.values()):
+      return b''
+    text = json.dumps({str(name): [int(part.start), int(part.stop)] for name, part in output_slices.items()}).encode()
+    return text if len(text) <= LAYOUT_MAX else b''
+  except (AttributeError, TypeError, ValueError):
+    return b''
+
+
 def worker_main(argv: list[str]) -> int:
   """The Big process: argv = input fd, output fd, socket fd, model path, Big 'module:Class', camera width, camera height,
   frame size, '1' to wait for the Chestnut and its power first (the truck) or '0' (the desk test, unit tests)."""
@@ -505,16 +636,14 @@ def worker_main(argv: list[str]) -> int:
   from openpilot.common.swaglog import cloudlog
   from openpilot.starpilot.car.rivian.fsd.parallax_wire import Reason
   parent = os.getppid()
-  try:
-    os.sched_setaffinity(0, {WORKER_CORE})
-  except (AttributeError, OSError):
-    pass
+  # no core and no priority set here: modeld places this process (place), and what the process set itself would undo it
+  rt_limit = limit_realtime_cpu()
   in_fd, out_fd, sock_fd = map(int, argv[:3])
   cam_w, cam_h, frame_size = int(argv[5]), int(argv[6]), int(argv[7])
   width = _row_width()
   sock = socket.socket(fileno=sock_fd)
-  ins, outs = slot_views(mmap.mmap(in_fd, SLOTS * _in_bytes(frame_size)), mmap.mmap(out_fd, SLOTS * _out_bytes(width)),
-                         frame_size, width)
+  out_map = mmap.mmap(out_fd, SLOTS * _out_bytes(width))
+  ins, outs = slot_views(mmap.mmap(in_fd, SLOTS * _in_bytes(frame_size)), out_map, frame_size, width)
   module, name = argv[4].split(':')
   start = time.monotonic()
   try:
@@ -531,8 +660,11 @@ def worker_main(argv: list[str]) -> int:
     file_error = isinstance(e, ValueError) and 'model file' in str(e)
     _send(sock, FAILED, int(Reason.MODEL_FILE if file_error else Reason.LOAD_FAILED))
     return 1
-  cloudlog.warning(f'Parallax Big process: loaded in {time.monotonic() - start:.1f} s')
-  if not _send(sock, READY, 0):
+  layout = layout_bytes(getattr(big, 'output_slices', None))
+  out_map[:len(layout)] = layout   # the first answer writes over it; modeld reads it when READY arrives
+  cloudlog.warning(f'Parallax Big process: loaded in {time.monotonic() - start:.1f} s, realtime CPU limit {rt_limit}, '
+                   f'{len(threads(os.getpid()))} threads')
+  if not _send(sock, READY, len(layout)):
     return 0
   stock = getattr(big, 'stock', width)
   times = []

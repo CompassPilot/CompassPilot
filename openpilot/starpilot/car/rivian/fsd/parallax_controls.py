@@ -1,7 +1,8 @@
 """What controlsd and the longitudinal planner do differently while the Parallax head drives a model frame (Rivian-FSD).
 
 "Drives" is per model frame: parallax_wire.Link says whether the modelV2 this process holds carries the head's command.
-For every other frame, car and drive both functions return None and the callers run exactly as before.
+For every other frame, car and drive both functions return None and the callers run exactly as before: also on the frames
+the tapped Big drives with its own action, which is a model's action like any other.
 
 Lateral (controlsd.state_control). The head's curvature is its own complete steering request: comma's runtime gives it to
 the car with no second plan blended in and no smoother. So it goes from modelV2.action straight to the limits, and what
@@ -22,8 +23,8 @@ StarPilot adds between the model's action and those limits for a model is left o
     the Rivian carcontroller's angle, rate and torque limits, and the panda's
     the R1T rear-axle compensation, by REAR_AXLE_COMPENSATION below
 
-They still run every frame and keep their own state, so a frame the StarPilot model drives again continues from where they
-are; only their result is not used.
+They still run every frame and keep their own state, so a frame a model's own action drives again continues from where
+they are; only their result is not used.
 
 Longitudinal (longitudinal_planner.update). comma's planner for this head has no lead MPC. Ours keeps every candidate it
 has (the radar lead MPC, the cruise set speed and its ceilings, forced stops) and adds the head's acceleration as one more,

@@ -1,9 +1,17 @@
 """Per-frame Parallax state (Rivian-FSD), from modeld to controlsd, plannerd, selfdrived and the logs.
 
-modeld publishes modelV2.action as always: the head's command while the head drives, else the StarPilot model's own action.
+modeld publishes modelV2.action as always: the head's command while the head drives, else the driving model's own action.
 Which of the two a frame carries, and why, is this status. It rides on modeld's own per-frame payload (laneChangeAssistWire,
 custom.AolAxisState.LaneChangeStatusWire.parallax) because the fork has no free reserved Event slot left; cars and drives
 without the RivianParallaxDrive toggle never set it.
+
+The driving model (modelV2.big says which):
+  LOADING    the StarPilot small model: the tapped Big loads and fills its history
+  WARMUP     the tapped Big, with its own action: the head has no command yet
+  ACTIVE     the tapped Big, with the head's command (drives)
+  FALLBACK   the tapped Big, with its own action: the head gave up a command it had (reason)
+  DISABLED   the StarPilot small model for the rest of the drive (reason)
+The model* fields are the driving model's own action of the frame, whichever model that is.
 
 Readers use Link: it keeps the status of the last few model frames by frame id, so a process that holds modelV2 of frame N
 asks for the status of exactly that frame. Without a status for the frame the answer is "the head does not drive", which
@@ -51,8 +59,8 @@ REASON_TEXT = {
   Reason.NONE: '',
   Reason.MODEL_FILE: 'model file missing or changed',
   Reason.HEAD_WEIGHTS: 'head weights invalid',
-  Reason.LOAD_FAILED: 'model did not load',
-  Reason.WORKER_DIED: 'model process stopped',
+  Reason.LOAD_FAILED: 'model did not load',      # also: it loaded and could not be made the driving model
+  Reason.WORKER_DIED: 'model process stopped',   # dead, hung or answering for the wrong frame
   Reason.EXCEPTION: 'head error',
   Reason.NON_FINITE: 'invalid model output',
   Reason.TIMING: 'model too slow',
@@ -102,7 +110,7 @@ def _valid(status: Status) -> bool:
 
 def fill(builder, status: Status) -> None:
   """Write a status into a LaneChangeStatusWire.parallax builder. Raises ValueError for one that must not be published."""
-  if not _valid(status):
+  if not isinstance(status, Status) or not _valid(status):
     raise ValueError('invalid Parallax status')
   builder.version = VERSION
   builder.state, builder.reason = int(status.state), int(status.reason)

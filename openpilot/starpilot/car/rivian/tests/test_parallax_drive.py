@@ -1,43 +1,41 @@
-"""Parallax Driving in modeld (parallax_drive.py, parallax_modeld.py): the head drives only with a fresh, finite command;
-every failure ends with the StarPilot model's action, and persistent failures end the head for the drive."""
+"""Parallax Driving in modeld (parallax_drive.py): the phases of a drive and the rules of each, with a Big that answers
+at once (no process). The same phases with the real client and a real process are in test_parallax_lifecycle.py."""
 import math
 from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
 
-from openpilot.cereal import log
-from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
-from openpilot.selfdrive.modeld.parallax.vision.taps import WIDTH
+from openpilot.selfdrive.modeld.parallax.vision.taps import STOCK
 from openpilot.starpilot.car.rivian.fsd import parallax_drive as pd
-from openpilot.starpilot.car.rivian.fsd import parallax_modeld as pm
 from openpilot.starpilot.car.rivian.fsd.parallax_big import NON_FINITE, OK, BigError
 from openpilot.starpilot.car.rivian.fsd.parallax_wire import Reason, State
+from openpilot.starpilot.car.rivian.tests.parallax_fake_big import ACTION, LAYOUT, model_row
 
 WARMUP = 30   # frames of valid inputs without a forecast: the V4 head has its first on the 31st
+PREWARM = 4   # frames Big answers before it drives here (parallax_drive.PREWARM_FRAMES on the truck)
 STEP_NS = 50_000_000
 
 
-def big_row(speed=8.5):
-  row = np.zeros(WIDTH, np.float32)
-  plan = row[917:917 + ModelConstants.IDX_N * ModelConstants.PLAN_WIDTH].reshape(ModelConstants.IDX_N, -1)
-  plan[:, Plan.POSITION.start] = np.array(ModelConstants.T_IDXS) * speed
-  plan[:, Plan.VELOCITY.start] = speed
-  return row
-
-
 class FakeBig:
-  """parallax_big.BigClient without a process: answers what the test tells it to."""
+  """parallax_big.BigClient without a process: answers what the test tells it to, at once."""
 
   def __init__(self):
     self.ready = True
     self.ready_error = None
-    self.row = big_row()
+    self.layout = dict(LAYOUT)
+    self.warm = self.non_finite = 0
+    self.busy = []
+    self.row = model_row()
     self.status = OK
-    self.late = set()        # frame ids whose answer is not there in time
+    self.ready_ms = 39.
+    self.no_answer = set()   # frame ids it never answers
     self.collect_error = None
     self.submit_error = None
+    self.hung = False
+    self.placement = (True, 'core 7, realtime priority 55, 1 thread [default]')
     self.submitted = []
+    self.events = []
     self.closed = False
 
   def poll_ready(self):
@@ -45,18 +43,38 @@ class FakeBig:
       raise self.ready_error
     return self.ready
 
+  def drain(self):
+    if not self.hung:
+      self.warm, self.busy = self.warm + len(self.busy), []
+
+  def free(self):
+    if self.hung and self.busy:
+      raise BigError(f'Parallax Big process hung on frame {self.busy[0]}')
+    return len(self.busy) < 2
+
   def submit(self, frame_id, narrow, wide, tfm, desire, traffic_convention, action_t):
     if self.submit_error is not None:
       raise self.submit_error
+    if len(self.busy) >= 2:
+      return False
     self.submitted.append((frame_id, np.array(desire), np.array(action_t), np.array(tfm)))
+    self.busy.append(frame_id)
     return True
 
   def collect(self, frame_id, timeout):
     if self.collect_error is not None:
       raise self.collect_error
-    if frame_id in self.late:
+    if frame_id in self.no_answer:
       return None
-    return self.row.copy(), 16., self.status
+    self.busy = []
+    return self.row.copy(), 16., self.status, self.ready_ms
+
+  def drive(self):
+    self.events.append('placed to drive')
+    return self.placement
+
+  def timing(self):
+    return {'n': 3, 'run': 38.5, 'run_max': 40., 'ready': 39., 'ready_max': 41.2}
 
   def close(self):
     self.closed = True
@@ -71,25 +89,45 @@ class Clock:
 
 
 class Rig:
-  def __init__(self):
+  def __init__(self, *, prewarm=PREWARM, reset_small=True):
     self.big, self.clock = FakeBig(), Clock()
     self.logs = []
     logger = NS(warning=lambda message: self.logs.append(message), exception=lambda message: self.logs.append(message))
-    self.drive = pd.ParallaxDrive(self.big, pd.load_head(head_dir=__import__('pathlib').Path('/nonexistent')), clock=self.clock, log=logger)
+    self.drive = pd.ParallaxDrive(self.big, pd.load_head(head_dir=__import__('pathlib').Path('/nonexistent')), clock=self.clock, log=logger,
+                                  prewarm=prewarm, reset_small=(lambda: self.big.events.append('small model emptied')) if reset_small else None)
     self.frame_id = 1000
+    self.model_is_big = False   # modeld's `model`: Big from the frame it takes over until its run() raises
+    self.outputs = None      # what modeld's model.run() returned on the last frame Big drove
+    self.failed = None       # what it raised: modeld then falls back to its small model
 
-  def step(self, *, valid=True, speed=8.5, curvature=0., left=False, right=False):
-    """One camera frame. Returns the head's command for it, or None (the StarPilot model's action stays)."""
-    self.frame_id += 1
-    self.clock.t += .05
+  def step(self, *, valid=True, speed=8.5, curvature=0., left=False, right=False, dropped=0, side=None):
+    """One camera frame, in modeld's order. Returns the head's command for it, or None (the model's own action stays)."""
+    self.frame_id += 1 + dropped
+    self.clock.t += .05 * (1 + dropped)
     frame = pd.Frame(self.frame_id, self.frame_id * STEP_NS, speed, curvature, left, right, False, False, False, valid)
-    self.drive.start_frame(frame, self.clock.t, b'', b'', None, None, None, None)
-    self.drive.in_wait()
+    self.drive.start_frame(frame, self.clock.t, b'', b'', None, None, None, None, dropped)
+    self.outputs = self.failed = None
+    self.model_is_big |= self.drive.phase == pd.DRIVE     # parallax_modeld.driving()
+    if self.model_is_big:
+      try:
+        self.outputs = self.drive.run_big(lambda: self.drive.in_wait(side))
+      except Exception as e:
+        self.failed, self.model_is_big = e, False           # modeld: "big model failed, fall back to small"
     self.drive.finish()
     return self.drive.command()
 
+  def take_over(self):
+    """Through the load and Big's first frames, to the frame Big drives from."""
+    for _ in range(200):
+      self.step()
+      if self.drive.phase != pd.LOAD and self.drive.phase != pd.WARM:
+        break
+    assert self.drive.phase == pd.DRIVE and self.outputs is not None
+
   def warm(self):
-    for _ in range(WARMUP):
+    """To the first frame the head drives."""
+    self.take_over()
+    for _ in range(WARMUP - 1):
       assert self.step() is None
     command = self.step()
     assert command is not None and self.drive.state == State.ACTIVE
@@ -99,74 +137,308 @@ class Rig:
     return self.drive.status(NS(desiredCurvature=.001, desiredAcceleration=.2, shouldStop=False))
 
 
+# ---- the phases ---------------------------------------------------------------------------------------------------------------
+
+def test_the_small_model_drives_while_the_big_process_loads():
+  rig = Rig()
+  rig.big.ready = False
+  for _ in range(50):
+    assert rig.step() is None
+    assert rig.status().state == State.LOADING and not rig.status().drives
+  assert rig.drive.phase == pd.LOAD and rig.big.submitted == [] and rig.big.events == [] and rig.outputs is None
+  assert rig.drive.session.runner.context.last_frame_id is None       # the head is not stepped either
+
+
+def test_big_gets_its_first_frames_without_driving_then_takes_over_idle():
+  rig = Rig()
+  rig.big.ready = False
+  rig.step()
+  rig.big.ready = True
+  frames = []
+  for _ in range(20):
+    rig.step()
+    frames.append((rig.drive.phase, len(rig.big.submitted), list(rig.big.busy), rig.status().state))
+    if rig.drive.phase == pd.DRIVE:
+      break
+  # PREWARM frames are handed over while the small model drives; nothing is waited for
+  assert [f[0] for f in frames[:PREWARM]] == [pd.WARM] * PREWARM and all(f[3] == State.LOADING for f in frames[:PREWARM])
+  assert [f[1] for f in frames[:PREWARM]] == list(range(1, PREWARM + 1))
+  # then Big takes over on a frame it starts idle: its placement, its first driving frame, then the small model emptied
+  assert frames[-1][0] == pd.DRIVE and frames[-1][3] == State.WARMUP and len(frames) == PREWARM + 1
+  assert rig.big.events == ['placed to drive', 'small model emptied']
+  assert rig.big.warm == PREWARM and rig.outputs is not None
+  assert any('Big drives from frame' in line and 'core 7, realtime priority 55' in line for line in rig.logs)
+  rig.step()
+  assert rig.big.events == ['placed to drive', 'small model emptied']      # once
+
+
+def test_big_drives_only_when_it_is_idle():
+  rig = Rig()
+  for _ in range(PREWARM):
+    rig.step()
+  assert rig.drive.phase == pd.WARM
+  rig.big.hung = True          # its last frame is still running: nothing more is sent, and it does not drive yet
+  sent = len(rig.big.submitted)
+  rig.big.warm, rig.big.busy = PREWARM, [rig.frame_id]
+  rig.big.free = lambda: True
+  for _ in range(3):
+    rig.step()
+    assert rig.drive.phase == pd.WARM and len(rig.big.submitted) == sent
+  rig.big.hung = False
+  rig.step()
+  assert rig.drive.phase == pd.DRIVE
+
+
+def test_without_a_prewarm_big_takes_over_on_the_frame_it_is_ready():
+  rig = Rig(prewarm=0)
+  rig.step()
+  assert rig.drive.phase == pd.DRIVE and rig.outputs is not None
+
+
+def test_while_big_drives_modelv2_is_built_from_bigs_own_outputs():
+  rig = Rig()
+  rig.take_over()
+  outputs = rig.outputs
+  assert outputs['action'][0, :2].tolist() == pytest.approx(list(ACTION))
+  assert outputs['plan'].shape == (1, 33, 15) and outputs['plan'][0, :, 3].tolist() == pytest.approx([8.5] * 33)
+  assert rig.drive.command() is None and rig.status().state == State.WARMUP      # the head has no command yet: Big's own action
+  # every frame is handed over once and waited for
+  sent = len(rig.big.submitted)
+  rig.step()
+  assert len(rig.big.submitted) == sent + 1 and rig.big.busy == []
+
+
 def test_the_head_drives_after_its_warm_up_and_only_then():
   rig = Rig()
-  for _ in range(WARMUP):
+  rig.take_over()
+  for _ in range(WARMUP - 1):
     assert rig.step() is None
     status = rig.status()
     assert status.state == State.WARMUP and not status.drives and not status.head_valid
+    assert rig.outputs is not None
   command = rig.step()
   assert set(command) == {'desiredAcceleration', 'desiredCurvature', 'shouldStop'}
   assert math.isfinite(command['desiredAcceleration']) and math.isfinite(command['desiredCurvature'])
   status = rig.status()
   assert status.state == State.ACTIVE and status.reason == Reason.NONE and status.drives and status.head_valid
   assert status.head_acceleration == command['desiredAcceleration'] and status.head_name == 'V4.2.10'
-  # the StarPilot model's own action of the frame goes out beside it
+  # the driving model's own action of the frame goes out beside it
   assert (status.model_curvature, status.model_acceleration) == (.001, .2)
   assert len(status.left_blinker_probs) == len(status.right_blinker_probs) == len(status.request_t) == 6
-  assert rig.drive.incidents == 0 and not rig.big.closed
+  assert rig.drive.incidents == 0 and not rig.big.closed and rig.outputs is not None
 
 
-def test_nothing_is_stepped_while_the_big_process_loads():
-  rig = Rig()
-  rig.big.ready = False
-  for _ in range(50):
-    assert rig.step() is None
-  assert rig.drive.state == State.LOADING and rig.big.submitted == []
-  assert rig.drive.session.runner.context.last_frame_id is None
-  rig.big.ready = True
-  rig.warm()
-
+# ---- Big never gets to drive: the small model goes on as it was -----------------------------------------------------------
 
 @pytest.mark.parametrize('error,reason', [(BigError('no file', reason=int(Reason.MODEL_FILE)), Reason.MODEL_FILE),
                                           (BigError('died while loading'), Reason.LOAD_FAILED),
                                           (RuntimeError('anything'), Reason.LOAD_FAILED)])
-def test_a_load_failure_leaves_the_starpilot_model_for_the_whole_drive(error, reason):
+def test_a_load_failure_leaves_the_small_model_for_the_whole_drive(error, reason):
   rig = Rig()
   rig.big.ready_error = error
   assert rig.step() is None
-  assert rig.drive.state == State.DISABLED and rig.drive.reason == reason and rig.big.closed
+  assert rig.drive.phase == pd.OFF and rig.drive.state == State.DISABLED and rig.drive.reason == reason and rig.big.closed
   rig.big.ready_error = None   # even if it came back: off for the rest of the drive
   for _ in range(60):
     assert rig.step() is None
+    assert rig.outputs is None and rig.failed is None      # modeld's model was never Big: nothing raises
   status = rig.status()
   assert status.state == State.DISABLED and not status.drives and not status.head_valid
   assert any('off for the rest of the drive' in message for message in rig.logs)
+  assert rig.big.submitted == [] and rig.big.events == []
 
 
-def test_a_non_finite_big_row_gives_the_starpilot_model_that_frame():
+@pytest.mark.parametrize('layout', [None, {}, {**LAYOUT, 'plan': (917, 1900)}, {k: v for k, v in LAYOUT.items() if k != 'action'},
+                                    {**LAYOUT, 'lead': (1907, STOCK + 4)}])
+def test_a_big_whose_outputs_modeld_cannot_parse_never_drives(layout):
   rig = Rig()
-  rig.warm()
-  rig.big.row[3000] = np.nan
-  assert rig.step() is None                      # at once: no hold after a failure
-  assert rig.drive.state == State.FALLBACK and rig.drive.reason == Reason.NON_FINITE and rig.drive.incidents == 1
-  assert not rig.status().drives
-  rig.big.row = big_row()
-  for _ in range(WARMUP):                        # a fresh warm-up, then the head drives again
-    assert rig.step() is None
-    assert rig.drive.state == State.FALLBACK
-  assert rig.step() is not None and rig.drive.state == State.ACTIVE
+  rig.big.layout = layout
+  for _ in range(PREWARM + 3):
+    rig.step()
+  assert rig.drive.phase == pd.OFF and rig.drive.reason == Reason.LOAD_FAILED and rig.big.closed
+  assert rig.big.submitted == [] and rig.big.events == []
 
 
-def test_a_row_the_big_process_flags_non_finite_is_not_used():
+def test_a_placement_that_is_refused_leaves_the_small_model_untouched():
+  rig = Rig()
+  rig.big.placement = (False, 'core 7, priority not set (PermissionError), 1 thread [default]')
+  for _ in range(PREWARM + 3):
+    rig.step()
+  assert rig.drive.phase == pd.OFF and rig.drive.reason == Reason.LOAD_FAILED and rig.big.closed
+  assert rig.big.events == ['placed to drive']          # the small model was not emptied: it drives on with its history
+  assert rig.outputs is None and rig.failed is None
+  assert any('priority not set' in line for line in rig.logs)
+
+
+def test_without_a_small_model_that_can_stand_by_cold_big_never_drives():
+  rig = Rig(reset_small=False)
+  for _ in range(PREWARM + 3):
+    rig.step()
+  assert rig.drive.phase == pd.OFF and rig.drive.reason == Reason.LOAD_FAILED and rig.big.events == []
+  rig = Rig()
+  rig.drive.reset_small = lambda: 1 / 0
+  for _ in range(PREWARM + 3):
+    rig.step()
+  assert rig.drive.phase == pd.OFF and rig.drive.reason == Reason.LOAD_FAILED and rig.big.closed
+  assert rig.outputs is None and rig.failed is None       # modeld's model never became Big
+
+
+def test_a_non_finite_row_or_a_hang_before_big_drives_ends_it_there():
+  rig = Rig()
+  rig.step()
+  rig.big.non_finite = 1
+  rig.step()
+  assert rig.drive.phase == pd.OFF and rig.drive.reason == Reason.NON_FINITE and rig.big.events == []
+  rig = Rig()
+  rig.step()
+  rig.big.hung = True
+  rig.step()
+  assert rig.drive.phase == pd.OFF and rig.drive.reason == Reason.WORKER_DIED and rig.big.events == []
+
+
+# ---- Big gives up: modeld's own fallback to the small model -----------------------------------------------------------------
+
+def gave_up(rig, reason):
+  """Big was the driving model and model.run() raised: modeld takes the small model from the next frame."""
+  assert rig.failed is not None and rig.outputs is None
+  assert rig.drive.phase == pd.OFF and rig.drive.state == State.DISABLED and rig.drive.reason == reason and rig.big.closed
+  assert rig.drive.command() is None and not rig.status().drives
+  sent = len(rig.big.submitted)
+  for _ in range(5):          # the small model drives: nothing goes to Big, nothing raises
+    assert rig.step() is None and rig.failed is None and rig.outputs is None
+  assert len(rig.big.submitted) == sent and rig.status().state == State.DISABLED
+  return True
+
+
+def test_non_finite_stock_outputs_end_big_at_once():
+  for during_head in (False, True):
+    rig = Rig()
+    rig.warm() if during_head else rig.take_over()
+    rig.big.row[3000] = np.nan          # hidden_state: inside Big's stock outputs
+    rig.step()
+    assert gave_up(rig, Reason.NON_FINITE)
+    assert any('not finite' in line for line in rig.logs)
+
+
+def test_a_row_the_big_process_flags_non_finite_ends_big():
   rig = Rig()
   rig.warm()
   rig.big.status = NON_FINITE
-  assert rig.step() is None
-  assert rig.drive.reason == Reason.NON_FINITE and rig.drive.incidents == 1
+  rig.step()
+  assert gave_up(rig, Reason.NON_FINITE)
 
 
-def test_a_non_finite_head_output_gives_the_starpilot_model_that_frame(monkeypatch):
+def test_the_big_process_dying_ends_big():
+  rig = Rig()
+  rig.warm()
+  rig.big.collect_error = BigError('Parallax Big process died (exit status 1)')
+  rig.step()
+  assert gave_up(rig, Reason.WORKER_DIED)
+
+
+def test_a_send_failure_ends_big():
+  rig = Rig()
+  rig.warm()
+  rig.big.submit_error = BigError('Parallax Big process died')
+  rig.step()
+  assert gave_up(rig, Reason.WORKER_DIED)
+
+
+def test_a_big_that_does_not_answer_is_hung():
+  rig = Rig()
+  rig.warm()
+  rig.big.no_answer = {rig.frame_id + 1}
+  rig.step()
+  assert gave_up(rig, Reason.WORKER_DIED)
+  assert any(f'within {pd.WAIT_MAX * 1e3:.0f} ms' in line for line in rig.logs)
+
+
+def test_one_slow_answer_is_forgiven_and_persistent_slowness_is_not():
+  rig = Rig()
+  rig.warm()
+  # a slow frame now and then: Big keeps driving
+  for i in range(3 * pd.SLOW_WINDOW):
+    rig.big.ready_ms = 49. if i % 20 == 0 else 39.
+    assert rig.step() is not None
+  assert rig.drive.phase == pd.DRIVE and sum(rig.drive.slow) == pd.SLOW_WINDOW // 20
+  # every frame at the frame period, as measured beside a running small model: off within MAX_SLOW + 1 frames
+  rig = Rig()
+  rig.warm()
+  rig.big.ready_ms = 50.
+  for _ in range(pd.MAX_SLOW):
+    assert rig.step() is not None and rig.failed is None
+  rig.step()
+  assert gave_up(rig, Reason.TIMING)
+  line = next(line for line in rig.logs if 'off for the rest of the drive' in line)
+  assert 'TIMING' in line and f'{pd.MAX_SLOW + 1} of the last' in line and 'this one 50.0 ms' in line
+  assert 'Big ran 38.5 ms (most 40.0)' in line and 'ready 39.0 ms after it got the frame (most 41.2)' in line   # the client's own numbers
+
+
+def test_one_dropped_camera_frame_is_forgiven_and_a_second_soon_after_is_not():
+  rig = Rig()
+  rig.warm()
+  assert rig.step(dropped=1) is not None and rig.drive.phase == pd.DRIVE     # a 100 ms gap: inside the head's bridge too
+  for _ in range(pd.DROP_WINDOW):
+    rig.step()
+  assert rig.step(dropped=1) is not None and rig.drive.phase == pd.DRIVE     # 6.5 s later: forgiven again
+  for _ in range(20):
+    rig.step()
+  rig.step(dropped=1)
+  assert gave_up(rig, Reason.TIMING)
+  assert any('dropped 2 camera frames' in line for line in rig.logs)
+  # frames the small model's modeld dropped before Big drove are not Big's
+  rig = Rig()
+  for _ in range(PREWARM):
+    rig.step(dropped=3)
+  rig.step(dropped=3)
+  assert rig.drive.phase == pd.DRIVE and sum(rig.drive.dropped) == 0
+
+
+def test_the_slow_rules_follow_from_the_frame_period_and_the_measured_big():
+  """R1T: Big alone 39 ms from hand-over to a ready answer; beside a running small model 50-57 ms, a 50 ms frame."""
+  assert 39. + 4. < pd.SLOW_MS <= 50. - 1. - 4.        # above the measured Big; the hand-over and the publish still fit in the frame
+  assert pd.MAX_SLOW / pd.SLOW_WINDOW == .1
+  assert 2 * .05 < pd.WAIT_MAX <= 4 * .05 and pd.WAIT_MAX > 3 * .039
+  # selfdrived's modeldLagging: modeld's filtered share of dropped frames above 1 %. One drop, and a second DROP_WINDOW
+  # frames later, stay under 0.75 %; a second one frame earlier does not (FirstOrderFilter(0., 10., 1 / 20) in modeld)
+  alpha = .05 / (10. + .05)
+  def share(gap):
+    x = alpha * (1 - alpha) ** gap + alpha
+    return x / (1 + x)
+  assert share(pd.DROP_WINDOW + 2) < .0075 < share(pd.DROP_WINDOW - 2) < .01
+  assert pd.MAX_DROPS == 1
+  assert pd.PREWARM_FRAMES == 128
+
+
+def test_modeld_running_another_model_on_a_frame_big_drives_ends_parallax():
+  rig = Rig()
+  rig.warm()
+  rig.frame_id += 1
+  rig.clock.t += .05
+  frame = pd.Frame(rig.frame_id, rig.frame_id * STEP_NS, 8.5, 0., False, False, False, False, False, True)
+  rig.drive.start_frame(frame, rig.clock.t, b'', b'', None, None, None, None)
+  assert rig.drive.finish() is False        # run_big was never called
+  assert rig.drive.phase == pd.OFF and rig.drive.reason == Reason.EXCEPTION and rig.big.closed
+
+
+# ---- the head gives up its command: Big's own action drives ------------------------------------------------------------------
+
+def test_non_finite_taps_cost_the_head_its_command_and_big_goes_on_driving():
+  rig = Rig()
+  rig.warm()
+  rig.big.row[STOCK + 7] = np.nan
+  assert rig.step() is None                      # at once: no hold after a failure
+  assert rig.outputs is not None and rig.failed is None and rig.drive.phase == pd.DRIVE
+  assert rig.drive.state == State.FALLBACK and rig.drive.reason == Reason.NON_FINITE and rig.drive.incidents == 1
+  assert not rig.status().drives
+  rig.big.row = model_row()
+  for _ in range(WARMUP):                        # a fresh warm-up, then the head drives again
+    assert rig.step() is None
+    assert rig.drive.state == State.FALLBACK and rig.outputs is not None
+  assert rig.step() is not None and rig.drive.state == State.ACTIVE
+
+
+def test_a_non_finite_head_output_gives_bigs_own_action_that_frame(monkeypatch):
   rig = Rig()
   rig.warm()
   heads = rig.drive.session.runner.heads
@@ -174,13 +446,14 @@ def test_a_non_finite_head_output_gives_the_starpilot_model_that_frame(monkeypat
   monkeypatch.setattr(heads, 'predict', lambda *a, **k: np.full(6, np.nan, np.float32))
   assert rig.step() is None
   assert rig.drive.state == State.FALLBACK and rig.drive.reason == Reason.NON_FINITE and rig.drive.incidents == 1
+  assert rig.outputs is not None
   monkeypatch.setattr(heads, 'predict', real)
   for _ in range(WARMUP):
     assert rig.step() is None
   assert rig.step() is not None
 
 
-def test_an_exception_mid_drive_gives_the_starpilot_model_that_frame_and_the_head_recovers(monkeypatch):
+def test_an_exception_mid_drive_gives_bigs_own_action_that_frame_and_the_head_recovers(monkeypatch):
   rig = Rig()
   rig.warm()
   runner = rig.drive.session.runner
@@ -190,6 +463,7 @@ def test_an_exception_mid_drive_gives_the_starpilot_model_that_frame_and_the_hea
   monkeypatch.setattr(runner, 'begin', broken)
   assert rig.step() is None
   assert rig.drive.state == State.FALLBACK and rig.drive.reason == Reason.EXCEPTION and rig.drive.incidents == 1
+  assert rig.outputs is not None and rig.failed is None
   assert any('forecast failed' in message for message in rig.logs)
   monkeypatch.setattr(runner, 'begin', real)
   for _ in range(WARMUP):
@@ -205,10 +479,10 @@ def test_an_exception_while_adding_the_row_also_falls_back(monkeypatch):
     raise KeyError('layout')
   monkeypatch.setattr(runner, 'finish', broken)
   assert rig.step() is None
-  assert rig.drive.reason == Reason.EXCEPTION and rig.drive.incidents == 1
+  assert rig.drive.reason == Reason.EXCEPTION and rig.drive.incidents == 1 and rig.drive.phase == pd.DRIVE
 
 
-def test_persistent_failures_switch_the_head_off_for_the_rest_of_the_drive(monkeypatch):
+def test_a_head_that_keeps_failing_ends_parallax_and_the_small_model_drives(monkeypatch):
   rig = Rig()
   rig.warm()
   runner = rig.drive.session.runner
@@ -217,24 +491,24 @@ def test_persistent_failures_switch_the_head_off_for_the_rest_of_the_drive(monke
   monkeypatch.setattr(runner, 'begin', broken)
   for count in range(1, pd.MAX_INCIDENTS):
     assert rig.step() is None
-    assert rig.drive.state == State.FALLBACK and rig.drive.incidents == count
+    assert rig.drive.state == State.FALLBACK and rig.drive.incidents == count and rig.outputs is not None
   assert rig.step() is None
-  assert rig.drive.state == State.DISABLED and rig.drive.reason == Reason.PERSISTENT and rig.big.closed
+  # the frame of the last incident still went out with Big's own action; Parallax is over
+  assert rig.outputs is not None and rig.failed is None
+  assert rig.drive.phase == pd.OFF and rig.drive.reason == Reason.PERSISTENT and rig.big.closed
   monkeypatch.undo()
-  submitted = len(rig.big.submitted)
-  for _ in range(2 * WARMUP):
-    assert rig.step() is None
-  assert len(rig.big.submitted) == submitted      # nothing is sent to Big or stepped any more
-  assert rig.status().state == State.DISABLED
+  rig.step()                     # modeld's next model.run() raises: its own fallback to the small model
+  assert rig.failed is not None and 'PERSISTENT' in str(rig.failed)
+  assert gave_up(rig, Reason.PERSISTENT)
 
 
 def test_incidents_far_apart_do_not_add_up():
   rig = Rig()
   rig.warm()
   for _ in range(pd.MAX_INCIDENTS + 2):
-    rig.big.row[3000] = np.nan
+    rig.big.row[STOCK + 7] = np.nan
     assert rig.step() is None
-    rig.big.row = big_row()
+    rig.big.row = model_row()
     rig.clock.t += pd.INCIDENT_WINDOW   # a minute later
     for _ in range(WARMUP):
       rig.step()
@@ -242,73 +516,17 @@ def test_incidents_far_apart_do_not_add_up():
   assert rig.drive.state == State.ACTIVE and rig.drive.incidents == pd.MAX_INCIDENTS + 2
 
 
-def test_the_big_process_dying_mid_drive_switches_the_head_off():
-  rig = Rig()
-  rig.warm()
-  rig.big.collect_error = BigError('Parallax Big process died (exit status 1)')
-  assert rig.step() is None
-  assert rig.drive.state == State.DISABLED and rig.drive.reason == Reason.WORKER_DIED and rig.big.closed
-  rig.big.collect_error = None
-  assert rig.step() is None
-
-
-def test_a_send_failure_switches_the_head_off():
-  rig = Rig()
-  rig.warm()
-  rig.big.submit_error = BigError('Parallax Big process died')
-  assert rig.step() is None and rig.drive.reason == Reason.WORKER_DIED
-
-
-def test_a_missed_frame_budget_is_bridged_for_two_frames_then_given_up():
-  rig = Rig()
-  command = rig.warm()
-  first = rig.frame_id + 1
-  rig.big.late = {first, first + 1, first + 2, first + 3}
-  for _ in range(pd.HOLD_FRAMES):
-    assert rig.step() == command               # the head's last command is held
-    status = rig.status()
-    assert status.state == State.ACTIVE and status.reason == Reason.TIMING and status.drives
-  assert rig.step() is None                      # the third frame without Big's row: the StarPilot model's action
-  assert rig.drive.state == State.FALLBACK and rig.drive.reason == Reason.TIMING and rig.drive.incidents == 1
-  assert rig.step() is None
-  # the rows are back: more frames were missing than the context bridges, so the head warms up again before it drives
-  for _ in range(WARMUP):
-    assert rig.step() is None
-    assert rig.drive.state == State.FALLBACK and rig.drive.reason == Reason.TIMING
-  assert rig.step() is not None and rig.drive.state == State.ACTIVE and rig.drive.incidents == 1
-
-
-def test_one_late_frame_does_not_interrupt_the_head():
-  rig = Rig()
-  rig.warm()
-  rig.big.late = {rig.frame_id + 1}
-  assert rig.step() is not None
-  assert rig.step() is not None
-  assert rig.drive.state == State.ACTIVE and rig.drive.reason == Reason.NONE and rig.drive.incidents == 0
-
-
-def test_frames_that_keep_missing_the_budget_end_the_head_for_the_drive():
-  rig = Rig()
-  rig.warm()
-  frame = rig.frame_id
-  rig.big.late = {frame + i for i in range(1, 4000) if i % 3 != 0}   # two of three frames late, each gap inside the bridge
-  for _ in range(3000):
-    rig.step()
-    if rig.drive.state == State.DISABLED:
-      break
-  assert rig.drive.state == State.DISABLED and rig.drive.reason == Reason.PERSISTENT
-  assert rig.step() is None
-
-
 def test_missing_inputs_hold_then_fall_back_and_warm_up_again():
   rig = Rig()
   command = rig.warm()
   for _ in range(pd.HOLD_FRAMES):
     assert rig.step(valid=False) == command
+    assert rig.status().state == State.ACTIVE and rig.status().reason == Reason.INPUTS
   assert rig.step(valid=False) is None
   assert rig.drive.state == State.FALLBACK and rig.drive.reason == Reason.INPUTS
   for _ in range(20):
     assert rig.step(valid=False) is None
+    assert rig.outputs is not None           # Big drives on with its own action
   for _ in range(WARMUP):
     assert rig.step() is None
   assert rig.step() is not None
@@ -320,13 +538,13 @@ def test_non_finite_car_inputs_never_reach_the_head(speed, curvature):
   rig.warm()
   for _ in range(pd.HOLD_FRAMES + 1):
     rig.step(speed=speed, curvature=curvature)
-  assert rig.drive.command() is None and rig.drive.state == State.FALLBACK
+  assert rig.drive.command() is None and rig.drive.state == State.FALLBACK and rig.drive.phase == pd.DRIVE
 
 
 def test_a_camera_gap_starts_the_head_over():
   rig = Rig()
   rig.warm()
-  rig.frame_id += 10   # ten camera frames never arrived
+  rig.frame_id += 10   # ten camera frames never arrived (modeld restarted its count: not reported as dropped here)
   assert rig.step() is None
   assert rig.drive.state == State.FALLBACK and rig.drive.incidents == 1
 
@@ -340,37 +558,45 @@ def test_an_unpublished_status_means_the_head_did_not_drive():
   assert status.state == State.FALLBACK and status.reason == Reason.UNPUBLISHED and not status.drives
 
 
-def test_nothing_the_big_process_or_the_head_does_raises_into_modeld(monkeypatch):
+def test_nothing_the_head_does_raises_into_modeld(monkeypatch):
   rig = Rig()
   rig.warm()
   runner = rig.drive.session.runner
   for name in ('begin', 'finish', 'finish_missing', 'prepare_side', 'set_blindspot'):
-    monkeypatch.setattr(runner, name, lambda *a, **k: (_ for _ in ()).throw(MemoryError('x')) if False else 1 / 0)
-  rig.big.late = {rig.frame_id + 2}
-  for _ in range(6):
-    rig.clock.t += .05
-    rig.frame_id += 1
-    frame = pd.Frame(rig.frame_id, rig.frame_id * STEP_NS, 8.5, 0., False, False, False, False, False, True)
-    rig.drive.start_frame(frame, rig.clock.t, b'', b'', None, None, None, None)
-    rig.drive.in_wait(lambda: 1 / 0)
-    assert rig.drive.finish() is False
-    assert rig.drive.command() is None
+    monkeypatch.setattr(runner, name, lambda *a, **k: 1 / 0)
+  for _ in range(pd.MAX_INCIDENTS):
+    assert rig.step(side=lambda: 1 / 0) is None
+    assert rig.failed is None                 # the frame went out with Big's own action
     rig.status()
-  assert rig.drive.state == State.DISABLED
+  assert rig.drive.state == State.DISABLED and rig.drive.reason == Reason.PERSISTENT
 
 
 def test_side_strips_are_optional_and_a_failed_cut_costs_nothing():
   rig = Rig()
+  rig.take_over()
   strips = np.random.RandomState(1).randint(0, 256, size=(2, 80, 80)).astype(np.uint8)
   for i in range(WARMUP + 5):
-    rig.frame_id += 1
-    rig.clock.t += .05
-    frame = pd.Frame(rig.frame_id, rig.frame_id * STEP_NS, 8.5, 0., False, False, False, False, False, True)
-    rig.drive.start_frame(frame, rig.clock.t, b'', b'', None, None, None, None)
-    rig.drive.in_wait((lambda: strips) if i % 7 else (lambda: 1 / 0))
-    rig.drive.finish()
+    rig.step(side=(lambda: strips) if i % 7 else (lambda: 1 / 0))
   assert rig.drive.state == State.ACTIVE and rig.drive.incidents == 0
   assert rig.drive.session.runner.context.side_tokens     # the strips were encoded
+
+
+def test_the_log_says_when_frames_went_to_big_and_came_back():
+  rig = Rig()
+  rig.warm()
+  note = rig.drive.timing_note()
+  assert 'frame to Big +' in note and 'Big ran 38.5 ms' in note and 'row in modeld +' in note
+  assert f'0 of the last {WARMUP + 1} answers later than 45 ms, 0 camera frames dropped' in note and f'{WARMUP + 1} frames driven' in note
+  assert any('Parallax head driving' in line and 'Big ran' in line for line in rig.logs)
+  # a timing line ten seconds after Big took over, then one a minute
+  lines = lambda: [line for line in rig.logs if line.startswith('Parallax timing')]   # noqa: E731
+  assert lines() == []
+  for _ in range(int(pd.TIMING_FIRST / .05)):
+    rig.step()
+  assert len(lines()) == 1
+  for _ in range(int(pd.TIMING_EVERY / .05)):
+    rig.step()
+  assert len(lines()) == 2
 
 
 # ---- head weights -------------------------------------------------------------------------------------------------------------
@@ -448,190 +674,3 @@ def test_the_model_y_fits_are_not_in_this_fork():
     assert 'load_fits' not in source and 'revanced' not in source
   modeld = (root / 'openpilot/selfdrive/modeld/modeld.py').read_text()
   assert 'load_fits' not in modeld and 'LongFit' not in modeld and 'LateralFit' not in modeld
-
-
-# ---- modeld's hooks -----------------------------------------------------------------------------------------------------------
-
-class SM(dict):
-  """modeld's SubMaster as it behaves on the truck: carState and controlsState are 100 Hz messages modeld samples once per
-  20 Hz frame, so the frequency part of all_checks() is false for them (StarPilot's modeld passes no frequency=)."""
-  alive = valid = None
-
-  def all_alive(self, services):
-    return all((self.alive or {}).get(s, True) for s in services)
-
-  def all_valid(self, services):
-    return all(self.ok.get(s, True) and (self.valid or {}).get(s, True) for s in services)
-
-  def all_freq_ok(self, services):
-    return not any(s in ('carState', 'controlsState', 'carControl') for s in services)
-
-  def all_checks(self, services):
-    return self.all_alive(services) and self.all_freq_ok(services) and self.all_valid(services)
-
-
-def modeld_frame(mp, frame_id, *, desire=0, ok=True, paired=True, calibrated=True, sof_gap=0, curvature=0., alive=None, valid=None):
-  sm = SM(carState=NS(vEgo=8.5, leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False),
-          controlsState=NS(curvature=curvature), driverMonitoringState=NS(isRHD=False), lateralDelay=NS(lateralDelay=.2))
-  sm.ok = {'carState': ok}
-  sm.alive, sm.valid = alive, valid
-  main = NS(frame_id=frame_id, timestamp_eof=frame_id * STEP_NS, timestamp_sof=frame_id * STEP_NS - 30_000_000)
-  extra = NS(frame_id=frame_id, timestamp_eof=main.timestamp_eof, timestamp_sof=main.timestamp_sof + sof_gap)
-  buf = NS(data=b'')
-  mp.start_frame(sm, main, extra, buf, buf, np.eye(3, dtype=np.float32), 2 * np.eye(3, dtype=np.float32), paired=paired,
-                 calibrated=calibrated, received=mp.drive.clock(), lane_desire=desire, traffic_convention=np.array([1., 0.]))
-  mp.wait_hook(None, buf)()
-  return sm
-
-
-def modeld_rig():
-  rig = Rig()
-  return rig, pm.ModeldParallax(rig.drive, NS(longitudinalActuatorDelay=.3))
-
-
-def model_message(curvature=.002, accel=.4, stop=False):
-  message = log.ModelDataV2.new_message()
-  message.action.desiredCurvature, message.action.desiredAcceleration, message.action.shouldStop = curvature, accel, stop
-  return message
-
-
-def test_modeld_publishes_the_models_action_until_the_head_drives_then_the_heads():
-  rig, mp = modeld_rig()
-  frame = 5000
-  for _ in range(WARMUP):
-    frame += 1
-    rig.clock.t += .05
-    modeld_frame(mp, frame)
-    message = model_message()
-    status = mp.publish(message)
-    assert not status.drives
-    assert message.action.to_dict() == model_message().action.to_dict()   # untouched
-  frame += 1
-  rig.clock.t += .05
-  modeld_frame(mp, frame)
-  message = model_message()
-  status = mp.publish(message)
-  assert status.drives and status.state == State.ACTIVE
-  command = rig.drive.command()
-  assert message.action.desiredAcceleration == pytest.approx(command['desiredAcceleration'])
-  assert message.action.desiredCurvature == pytest.approx(command['desiredCurvature'])
-  assert message.action.shouldStop == command['shouldStop']
-  # the status still carries the StarPilot model's own action for the logs
-  assert status.model_curvature == pytest.approx(.002) and status.model_acceleration == pytest.approx(.4)
-  # a status that cannot be encoded: the frame goes out with the model's action again
-  mp.unpublished(message)
-  assert message.action.to_dict() == model_message().action.to_dict()
-  assert rig.drive.command() is None
-
-
-def test_no_modeld_hook_raises_and_a_failing_hook_ends_the_head_for_the_drive(monkeypatch):
-  """modeld restarts with the toggle still on, so a hook that raised would be a crash loop."""
-  for broken in ('start_frame', 'in_wait', 'finish', 'status', 'command', 'unpublished'):
-    rig, mp = modeld_rig()
-    frame = 8000
-    for _ in range(WARMUP + 1):
-      frame += 1
-      rig.clock.t += .05
-      modeld_frame(mp, frame)
-      mp.publish(model_message())
-    assert rig.drive.state == State.ACTIVE
-    monkeypatch.setattr(rig.drive, broken, lambda *a, **k: 1 / 0)
-    rig.clock.t += .05
-    modeld_frame(mp, frame + 1)
-    message = model_message()
-    status = mp.publish(message)
-    if broken == 'unpublished':
-      mp.unpublished(message)     # modeld calls it when this status could not be encoded, so the status never went out
-    else:
-      assert status is None or not status.drives, broken
-    mp.skip()
-    mp.calibration(None, object())
-    assert message.action.to_dict() == model_message().action.to_dict(), broken   # the StarPilot model's action
-    monkeypatch.undo()
-    assert rig.drive.state == State.DISABLED and rig.big.closed, broken
-  # a carState without the fields the head reads
-  rig, mp = modeld_rig()
-  mp.start_frame({}, None, None, None, None, None, None, paired=True, calibrated=True, received=0., lane_desire=0,
-                 traffic_convention=None)
-  assert rig.drive.state == State.DISABLED
-
-
-def test_big_gets_lane_changes_only_and_comma_action_times():
-  rig, mp = modeld_rig()
-  desires = {0: None, 1: None, 2: None, 3: 3, 4: 4, 5: None, 6: None}   # log.Desire: turns and keeps never reach Big
-  for i, (desire, index) in enumerate(desires.items()):
-    rig.clock.t += .05
-    modeld_frame(mp, 6000 + i, desire=desire)
-    mp.skip()
-    _, vec, action_t, tfm = rig.big.submitted[-1]
-    assert vec.shape == (8,) and vec.sum() == (0 if index is None else 1)
-    if index is not None:
-      assert vec[index] == 1
-  np.testing.assert_allclose(action_t, [.2 + .075, .3 + .3 + .075])   # parallax-v3: delay + smoothing + 1.5 frames
-  np.testing.assert_array_equal(tfm, np.stack([np.eye(3), 2 * np.eye(3)]).astype(np.float32))
-  enumerants = log.Desire.schema.enumerants
-  assert (enumerants['laneChangeLeft'], enumerants['laneChangeRight']) == pm.LANE_CHANGE_DESIRES
-
-
-@pytest.mark.parametrize('kwargs', [{'ok': False}, {'paired': False}, {'calibrated': False}, {'sof_gap': 11_000_000},
-                                    {'curvature': math.nan}])
-def test_a_frame_without_its_inputs_is_not_valid_for_the_head(kwargs):
-  rig, mp = modeld_rig()
-  modeld_frame(mp, 7000, **kwargs)
-  assert rig.drive.frame.valid is False
-  rig2, mp2 = modeld_rig()
-  modeld_frame(mp2, 7000)
-  assert rig2.drive.frame.valid is True
-
-
-def test_the_head_starts_on_modelds_submaster_where_the_frequency_check_of_100_hz_messages_fails():
-  """The first drive (route 00000098): every frame was 'inputs not valid' because all_checks() is never true in this modeld."""
-  from openpilot.common.utils import MovingAverage  # noqa: F401  (the tracker below needs it)
-  from pathlib import Path
-  source = (Path(__file__).resolve().parents[5] / 'openpilot/cereal/messaging/__init__.py').read_text()
-  scope = {}
-  exec("from openpilot.common.utils import MovingAverage\n" +
-       source[source.index('class FrequencyTracker'):source.index('class SubMaster')], scope)
-  tracker = scope['FrequencyTracker'](100., 100., False)   # carState in a SubMaster built without frequency=
-  for k in range(400):
-    tracker.record_recv_time(1. + k * .05)                 # sampled once per 20 Hz model frame
-  assert tracker.valid is False                            # so all_checks(['carState', ...]) is False on the truck
-  modeld = (Path(__file__).resolve().parents[5] / 'openpilot/selfdrive/modeld/modeld.py').read_text()
-  submaster = modeld[modeld.index('  sm = SubMaster(['):]
-  assert 'frequency=' not in submaster[:submaster.index('\n\n')]   # if modeld ever passes one, all_checks() works again
-  rig, mp = modeld_rig()
-  modeld_frame(mp, 7100)
-  assert rig.drive.frame.valid is True
-  for field in ('alive', 'valid'):
-    for service in ('carState', 'controlsState'):
-      rig, mp = modeld_rig()
-      sm = modeld_frame(mp, 7100, **{field: {service: False}})
-      assert rig.drive.frame.valid is False, (field, service)
-
-
-def test_the_answer_budget_fits_the_measured_big_and_the_log_says_when_frames_went_and_came_back():
-  """R1T, truck on: Big answers 40.0 ms (41.2 at most) after it gets the frame; modeld hands it over ~1 ms after receipt."""
-  assert .0412 + .002 < pd.ANSWER_BUDGET <= .048      # room above the slowest measured answer, and ~2 ms left to publish
-  rig, mp = modeld_rig()
-  frame = 9000
-  for _ in range(WARMUP + 1):
-    frame += 1
-    rig.clock.t += .05
-    modeld_frame(mp, frame)
-    mp.publish(model_message())
-  assert rig.drive.state == State.ACTIVE
-  note = rig.drive.timing_note()
-  assert 'frame to Big +' in note and 'modeld asked at +' in note and 'answers +' in note and f'by +{pd.ANSWER_BUDGET * 1e3:.1f} ms' in note
-  assert len(rig.drive.handed) == len(rig.drive.answered) == min(WARMUP + 1, 40)
-  assert all(0 <= t <= pd.ANSWER_BUDGET for t in rig.drive.answered)
-
-
-def test_modeld_sends_a_frames_status_before_its_model_only_when_parallax_runs():
-  from pathlib import Path
-  modeld = (Path(__file__).resolve().parents[5] / 'openpilot/selfdrive/modeld/modeld.py').read_text()
-  block = modeld[modeld.index("      if parallax is not None and lane_status_msg is not None:\n"):]
-  first, model, second = (block.index(text) for text in ("pm.send('laneChangeAssistWire', lane_status_msg)", "pm.send('modelV2', modelv2_send)",
-                                                         "if parallax is None and lane_status_msg is not None:"))
-  assert first < model < second
-  assert 'status_bytes = encode_lane_status(lane_status, parallax_status)' in modeld
-  assert 'if status_bytes is None and parallax is not None:\n        parallax.unpublished(modelv2_send.modelV2)' in modeld

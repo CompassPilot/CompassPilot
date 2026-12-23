@@ -283,18 +283,30 @@ def test_modeld_arms_before_it_chooses_its_models_and_every_hook_is_behind_the_a
   assert ('  parallax = parallax_armed = None\n  try:\n    from openpilot.starpilot.car.rivian.fsd.parallax_modeld import arm as arm_parallax\n'
           '    parallax_armed = arm_parallax(') in modeld
   assert modeld[arm_at:].split('\n')[1] == '  except Exception:'
-  uses = [line.strip() for line in modeld.splitlines() if re.search(r'\bparallax\.', line)]
-  assert len(uses) == 6     # calibration, start_frame, wait_hook, publish, unpublished, skip
-  for match in re.finditer(r'^( *)(.*\bparallax\.\w+\(.*)$', modeld, re.MULTILINE):
-    before = modeld[:match.start()].splitlines()
-    guarded = 'if parallax is not None' in match.group(2) or 'parallax is not None' in before[-1] or \
-      any('parallax is not None' in line or 'parallax_armed is not None' in line for line in before[-3:])
-    assert guarded, match.group(2)
-  # Big gets the frame first thing, straight after the frame's receipt and sm.update: on route 00000099 it got it after
-  # the turn selection and input set-up, and with Big's 40 ms no answer came back inside the budget
+  uses = sorted(re.findall(r'\bparallax\.(\w+)\(', modeld))
+  assert uses == ['calibration', 'driving', 'publish', 'skip', 'standby', 'start_frame', 'unpublished', 'wait_hook']
+  lines = modeld.splitlines()
+  for number, line in enumerate(lines):
+    if not re.search(r'\bparallax\.\w+\(', line):
+      continue
+    # the call's own line says so, or one of the blocks it is in does
+    indent, guarded = len(line) - len(line.lstrip()), 'parallax is not None' in line
+    for above in reversed(lines[:number]):
+      if not above.strip() or above.lstrip().startswith('#') or len(above) - len(above.lstrip()) >= indent:
+        continue
+      indent = len(above) - len(above.lstrip())
+      guarded |= 'parallax is not None' in above or 'parallax_armed is not None' in above
+    assert guarded, line
+  # Big gets the frame first thing, straight after the frame's receipt and sm.update: every millisecond before that is
+  # one its row comes later, out of the 50 ms frame Big needs 39 of
   receipt = modeld.index('    received = time.perf_counter()\n    sm.update(0)\n')
   assert receipt < modeld.index('parallax.start_frame(') < modeld.index('desire = navigation_turn.select(')
   assert modeld.count('parallax.start_frame(') == 1
+  # armed, nothing of StarPilot's Chestnut big-model path is switched on: no load screen (ChestnutLoading blocks engaging),
+  # no ChestnutActive, no GPU state from a GPU this process does not hold. Only modeld's own fallback writes ChestnutActive
+  assert modeld.count('params.put_bool("ChestnutLoading", CHESTNUT)') == 1 and 'if CHESTNUT else []' in modeld
+  assert [line.strip() for line in modeld.splitlines() if 'ChestnutActive' in line] == [
+    'params.remove("ChestnutActive")', 'params.put_bool("ChestnutActive", model is not None)', 'params.put_bool("ChestnutActive", False)']
   # the load path of every normal model is untouched: Parallax never goes through load_oob or the runtime bridge here
   assert modeld.count('load_oob(') == 1 and 'parallax_big' not in modeld and 'TappedBig' not in modeld
 
@@ -316,60 +328,66 @@ def test_the_other_processes_decide_once_at_start_from_the_same_gate():
 
 # ---- where the Big process runs (placement.json, for trials on the truck) -------------------------------------------------
 
-def test_without_a_placement_file_the_big_process_is_placed_as_before(tmp_path):
-  assert gate.placement(tmp_path / 'placement.json') == gate.Placement(core=6, realtime=0, nice=0, note='default')
-  assert gate.DEFAULT_CORE == 6 and gate.PLACEMENT_PATH.parent == gate.ROOT
+def test_without_a_placement_file_big_loads_on_core_6_and_drives_realtime_on_modelds_core(tmp_path):
+  load, drive = gate.placement(tmp_path / 'placement.json')
+  assert load == gate.Placement(core=6, realtime=0, nice=0, note='default') == gate.LOAD
+  assert drive == gate.Placement(core=7, realtime=55, nice=0, note='default') == gate.DRIVE
+  assert gate.PLACEMENT_PATH.parent == gate.ROOT
+  # one above modeld, on modeld's core
+  modeld = source('openpilot/selfdrive/modeld/modeld.py')
+  assert f'config_realtime_process({gate.REALTIME_CORE}, {gate.MODELD_REALTIME})' in modeld
+  assert gate.DRIVE_REALTIME == gate.MODELD_REALTIME + 1 == gate.REALTIME_MAX
 
 
-@pytest.mark.parametrize('text,expected', [
-  ('{"core": 2}', (2, 0, 0)),
-  ('{"core": 2, "nice": 5}', (2, 0, 5)),
-  ('{"core": 7, "realtime": 53}', (7, 53, 0)),
-  ('{}', (6, 0, 0)),
+@pytest.mark.parametrize('text,load,drive', [
+  ('{}', (6, 0, 0), (7, 55, 0)),
+  ('{"realtime": 54}', (6, 0, 0), (7, 54, 0)),                      # level with modeld
+  ('{"core": 7, "realtime": 53}', (6, 0, 0), (7, 53, 0)),
+  ('{"core": 2, "realtime": 0}', (6, 0, 0), (2, 0, 0)),             # an ordinary process on another core while it drives
+  ('{"core": 2, "realtime": 0, "nice": 5}', (6, 0, 0), (2, 0, 5)),
+  ('{"load_core": 2}', (2, 0, 0), (7, 55, 0)),
+  ('{"load_core": 5, "load_nice": 10, "realtime": 55}', (5, 0, 10), (7, 55, 0)),
 ])
-def test_a_valid_placement_file_is_used(tmp_path, text, expected):
+def test_a_valid_placement_file_is_used(tmp_path, text, load, drive):
   path = tmp_path / 'placement.json'
   path.write_text(text)
   got = gate.placement(path)
-  assert (got.core, got.realtime, got.nice) == expected and got.note == 'from placement.json'
+  assert [(p.core, p.realtime, p.nice) for p in got] == [load, drive] and all(p.note == 'from placement.json' for p in got)
 
 
 @pytest.mark.parametrize('text', [
   '{"core": 6, "realtime": 50}',      # realtime on controlsd's core stalled the control loop for seconds
-  '{"core": 4, "realtime": 10}', '{"core": 5, "realtime": 10}', '{"core": 2, "realtime": 1}',
-  '{"core": 7, "realtime": 55}',      # above modeld
+  '{"core": 4, "realtime": 10}', '{"core": 5, "realtime": 10}',     # card's and selfdrived's cores
+  '{"core": 3, "realtime": 1}', '{"core": 2, "realtime": 1}', '{"core": 1, "realtime": 1}', '{"core": 0, "realtime": 1}',
+  '{"core": 2}',                      # the default priority is realtime: another core must say "realtime": 0
+  '{"core": 7, "realtime": 56}',      # further above modeld than Big needs
+  '{"core": 7, "realtime": -1}',
   '{"core": 7, "realtime": 53, "nice": 1}',
-  '{"core": 2, "nice": -5}',          # never ahead of another process
+  '{"core": 2, "realtime": 0, "nice": -5}',          # never ahead of another process
+  '{"load_nice": -1}', '{"load_core": 8}', '{"load_realtime": 10}', '{"load_core": 6, "load_nice": 20}',
   '{"core": 8}', '{"core": -1}', '{"core": "2"}', '{"core": 2.0}', '{"core": true}', '{"cores": 2}',
   '[2]', 'not json', '',
 ])
 def test_an_unsafe_or_broken_placement_file_gives_the_default(tmp_path, text):
   path = tmp_path / 'placement.json'
   path.write_text(text)
-  got = gate.placement(path)
-  assert (got.core, got.realtime, got.nice) == (6, 0, 0) and got.note.startswith('default: placement.json refused')
+  load, drive = gate.placement(path)
+  assert (load.core, load.realtime, load.nice) == (6, 0, 0) and (drive.core, drive.realtime, drive.nice) == (7, 55, 0)
+  assert load.note.startswith('default: placement.json refused') and drive.note == load.note
 
 
-def test_the_placement_is_applied_to_the_big_process_only(monkeypatch):
-  from openpilot.starpilot.car.rivian.fsd import parallax_big as pb
-  calls = []
-  monkeypatch.setattr(pb.os, 'sched_setaffinity', lambda pid, cores: calls.append(('core', pid, set(cores))), raising=False)
-  monkeypatch.setattr(pb.os, 'sched_setscheduler', lambda pid, policy, param: calls.append(('rt', pid, param.sched_priority)), raising=False)
-  monkeypatch.setattr(pb.os, 'sched_param', lambda priority: __import__('types').SimpleNamespace(sched_priority=priority), raising=False)
-  monkeypatch.setattr(pb.os, 'SCHED_FIFO', 1, raising=False)
-  monkeypatch.setattr(pb.os, 'setpriority', lambda which, pid, nice: calls.append(('nice', pid, nice)))
-  assert pb.place(4321, gate.Placement()) == 'core 6, normal priority [default]'
-  assert calls == [('core', 4321, {6})]                      # exactly what BigClient did before: the core, nothing else
-  calls.clear()
-  assert 'realtime priority 53' in pb.place(4321, gate.Placement(7, 53, 0, 'from placement.json'))
-  assert calls == [('core', 4321, {7}), ('rt', 4321, 53)]
-  calls.clear()
-  pb.place(4321, gate.Placement(2, 0, 5, 'from placement.json'))
-  assert calls == [('core', 4321, {2}), ('nice', 4321, 5)]
-  # a refusal by the system is reported, never raised into modeld
-  monkeypatch.setattr(pb.os, 'sched_setscheduler', lambda *a: (_ for _ in ()).throw(PermissionError()), raising=False)
-  assert 'priority not set (PermissionError)' in pb.place(4321, gate.Placement(7, 53, 0, 'x'))
-  # only the Big client reads the placement: no other process of StarPilot looks at the file
+def test_no_placement_is_ever_realtime_off_modelds_core_or_while_loading(tmp_path):
+  path = tmp_path / 'placement.json'
+  for core in gate.CORES:
+    for realtime in (0, 1, 53, 54, 55, 56, 99):
+      for load_core in (2, 6, 7):
+        path.write_text(json.dumps({'core': core, 'realtime': realtime, 'load_core': load_core}))
+        load, drive = gate.placement(path)
+        assert load.realtime == 0
+        assert drive.realtime == 0 or (drive.core == 7 and 1 <= drive.realtime <= 55)
+
+
+def test_only_the_big_client_reads_the_placement():
   root = Path(__file__).resolve().parents[5]
   readers = [str(f.relative_to(root)) for f in (root / 'openpilot').rglob('*.py')
              if '/tests/' not in str(f) and ('placement.json' in (text := f.read_text(errors='ignore')) or 'parallax_gate.placement(' in text
