@@ -428,12 +428,18 @@ def test_a_head_that_keeps_failing_ends_in_the_small_model(loop):
 
 # ---- Big never drives: nothing about the small model's drive changes -----------------------------------------------------------
 
-def never_drove(drive, reason, frames=60):
-  for _ in range(frames):
+def never_drove(drive, reason, frames=60, patience=30.):
+  # at least `frames` frames, and on until the Big process has reported its failure: a comma four takes over a second to
+  # start the process (60 quick frames were over before it had), a Mac a tenth of that. The small model drives throughout.
+  end, n = time.monotonic() + patience, 0
+  while True:
     r = drive.frame()
+    n += 1
     assert r.model is drive.small_model and r.published and r.big is False and r.raised is None
     assert r.action == r.own == small_action(r.prev_accel) and r.speed == SMALL_SPEED and r.turn_supported
     time.sleep(.002)
+    if n >= frames and (r.status.state == State.DISABLED or time.monotonic() > end):
+      break
   assert r.status.state == State.DISABLED and r.status.reason == reason
   assert drive.small_model.resets == 0 and drive.small_model.history == drive.small_model.runs == len(drive.records)
   assert drive.fallbacks == [] and drive.receipts == []
