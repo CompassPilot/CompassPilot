@@ -312,3 +312,66 @@ def test_the_other_processes_decide_once_at_start_from_the_same_gate():
   assert 'self.parallax_link = parallax_gate.link_for(self.CP, self.params)' in selfdrived
   for planner in ('openpilot/selfdrive/controls/lib/longitudinal_planner.py', 'openpilot/starpilot/longitudinal/upstream/planner.py'):
     assert 'self.parallax_link = None' in source(planner)
+
+
+# ---- where the Big process runs (placement.json, for trials on the truck) -------------------------------------------------
+
+def test_without_a_placement_file_the_big_process_is_placed_as_before(tmp_path):
+  assert gate.placement(tmp_path / 'placement.json') == gate.Placement(core=6, realtime=0, nice=0, note='default')
+  assert gate.DEFAULT_CORE == 6 and gate.PLACEMENT_PATH.parent == gate.ROOT
+
+
+@pytest.mark.parametrize('text,expected', [
+  ('{"core": 2}', (2, 0, 0)),
+  ('{"core": 2, "nice": 5}', (2, 0, 5)),
+  ('{"core": 7, "realtime": 53}', (7, 53, 0)),
+  ('{}', (6, 0, 0)),
+])
+def test_a_valid_placement_file_is_used(tmp_path, text, expected):
+  path = tmp_path / 'placement.json'
+  path.write_text(text)
+  got = gate.placement(path)
+  assert (got.core, got.realtime, got.nice) == expected and got.note == 'from placement.json'
+
+
+@pytest.mark.parametrize('text', [
+  '{"core": 6, "realtime": 50}',      # realtime on controlsd's core stalled the control loop for seconds
+  '{"core": 4, "realtime": 10}', '{"core": 5, "realtime": 10}', '{"core": 2, "realtime": 1}',
+  '{"core": 7, "realtime": 55}',      # above modeld
+  '{"core": 7, "realtime": 53, "nice": 1}',
+  '{"core": 2, "nice": -5}',          # never ahead of another process
+  '{"core": 8}', '{"core": -1}', '{"core": "2"}', '{"core": 2.0}', '{"core": true}', '{"cores": 2}',
+  '[2]', 'not json', '',
+])
+def test_an_unsafe_or_broken_placement_file_gives_the_default(tmp_path, text):
+  path = tmp_path / 'placement.json'
+  path.write_text(text)
+  got = gate.placement(path)
+  assert (got.core, got.realtime, got.nice) == (6, 0, 0) and got.note.startswith('default: placement.json refused')
+
+
+def test_the_placement_is_applied_to_the_big_process_only(monkeypatch):
+  from openpilot.starpilot.car.rivian.fsd import parallax_big as pb
+  calls = []
+  monkeypatch.setattr(pb.os, 'sched_setaffinity', lambda pid, cores: calls.append(('core', pid, set(cores))), raising=False)
+  monkeypatch.setattr(pb.os, 'sched_setscheduler', lambda pid, policy, param: calls.append(('rt', pid, param.sched_priority)), raising=False)
+  monkeypatch.setattr(pb.os, 'sched_param', lambda priority: __import__('types').SimpleNamespace(sched_priority=priority), raising=False)
+  monkeypatch.setattr(pb.os, 'SCHED_FIFO', 1, raising=False)
+  monkeypatch.setattr(pb.os, 'setpriority', lambda which, pid, nice: calls.append(('nice', pid, nice)))
+  assert pb.place(4321, gate.Placement()) == 'core 6, normal priority [default]'
+  assert calls == [('core', 4321, {6})]                      # exactly what BigClient did before: the core, nothing else
+  calls.clear()
+  assert 'realtime priority 53' in pb.place(4321, gate.Placement(7, 53, 0, 'from placement.json'))
+  assert calls == [('core', 4321, {7}), ('rt', 4321, 53)]
+  calls.clear()
+  pb.place(4321, gate.Placement(2, 0, 5, 'from placement.json'))
+  assert calls == [('core', 4321, {2}), ('nice', 4321, 5)]
+  # a refusal by the system is reported, never raised into modeld
+  monkeypatch.setattr(pb.os, 'sched_setscheduler', lambda *a: (_ for _ in ()).throw(PermissionError()), raising=False)
+  assert 'priority not set (PermissionError)' in pb.place(4321, gate.Placement(7, 53, 0, 'x'))
+  # only the Big client reads the placement: no other process of StarPilot looks at the file
+  root = Path(__file__).resolve().parents[5]
+  readers = [str(f.relative_to(root)) for f in (root / 'openpilot').rglob('*.py')
+             if '/tests/' not in str(f) and ('placement.json' in (text := f.read_text(errors='ignore')) or 'parallax_gate.placement(' in text
+                                              or 'PLACEMENT_PATH' in text)]
+  assert sorted(readers) == ['openpilot/starpilot/car/rivian/fsd/parallax_big.py', 'openpilot/starpilot/car/rivian/fsd/parallax_gate.py']

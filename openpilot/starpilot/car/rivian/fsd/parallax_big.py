@@ -130,6 +130,29 @@ def child_env() -> dict:
   return env
 
 
+def place(pid: int, placement) -> str:
+  """Put the Big process on its core with its priority, before it starts any thread (threads inherit both). Returns what
+  was done, for the log. A step the system refuses leaves that part as the process started."""
+  done = []
+  try:
+    os.sched_setaffinity(pid, {placement.core})
+    done.append(f'core {placement.core}')
+  except (AttributeError, OSError) as e:   # macOS, or a PC with fewer cores
+    done.append(f'core not set ({type(e).__name__})')
+  try:
+    if placement.realtime:
+      os.sched_setscheduler(pid, os.SCHED_FIFO, os.sched_param(placement.realtime))
+      done.append(f'realtime priority {placement.realtime}')
+    elif placement.nice:
+      os.setpriority(os.PRIO_PROCESS, pid, placement.nice)
+      done.append(f'nice {placement.nice}')
+    else:
+      done.append('normal priority')
+  except (AttributeError, OSError) as e:
+    done.append(f'priority not set ({type(e).__name__})')
+  return ', '.join(done) + f' [{placement.note}]'
+
+
 class BigClient:
   """modeld's side of the Big process.
 
@@ -166,10 +189,9 @@ class BigClient:
       child.close()
     self.pid = self.proc.pid
     self.started = time.monotonic()
-    try:
-      os.sched_setaffinity(self.pid, {WORKER_CORE})
-    except (AttributeError, OSError):   # macOS, or a PC with fewer cores
-      pass
+    from openpilot.starpilot.car.rivian.fsd import parallax_gate
+    self.placement = parallax_gate.placement(default_core=WORKER_CORE)
+    self.placed = place(self.pid, self.placement)
 
   def _answer(self, timeout: float):
     """The next (a, b) message from the process, or None when none came within timeout."""

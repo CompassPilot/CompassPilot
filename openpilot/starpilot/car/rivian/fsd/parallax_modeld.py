@@ -51,7 +51,7 @@ class Armed:
     except Exception:
       self.log.exception('Parallax: the Big process did not start; the StarPilot model drives')
       return None
-    self.log.warning(f'Parallax: armed with head {self.runner.heads.name}, Big process loading')
+    self.log.warning(f"Parallax: armed with head {self.runner.heads.name}, Big process loading on {getattr(big, 'placed', 'its default core')}")
     return ModeldParallax(ParallaxDrive(big, self.runner, log=self.log), self.cp)
 
 
