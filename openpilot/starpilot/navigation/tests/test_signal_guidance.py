@@ -95,16 +95,15 @@ def test_stops_disabled_and_incompatible_model(case):
   assert select(TurnIntent(params, cp), sm) == log.Desire.none
 
 
-def test_planned_stop_only_vetoes_while_controls_own_stopping(case):
+@pytest.mark.parametrize('enabled', [False, True], ids=['aol-only', 'openpilot-long'])
+@pytest.mark.parametrize('source', ['model', 'plan'])
+def test_signaled_turn_waits_for_a_planned_stop(case, enabled, source):
+  # A signal-only turn waits while a stop is planned, also when only AOL is on and the driver owns stopping.
   params, cp, sm = case
-  # AOL-only: the driver owns stopping, so the explicit signal still reaches the model.
-  sm['carControl'] = NS(latActive=True, enabled=False)
-  owner = TurnIntent(params, cp)
-  assert select(owner, sm, model_stop=True) == log.Desire.turnLeft
-  sm['longitudinalPlan'].shouldStop = True
-  assert select(owner, sm) == log.Desire.turnLeft
-  sm['carControl'] = NS(latActive=True, enabled=True)
-  assert select(owner, sm) == log.Desire.none
+  sm['carControl'] = NS(latActive=True, enabled=enabled)
+  assert select(TurnIntent(params, cp), sm) == log.Desire.turnLeft
+  sm['longitudinalPlan'].shouldStop = source == 'plan'
+  assert select(TurnIntent(params, cp), sm, model_stop=source == 'model') == log.Desire.none
 
 
 def test_galaxy_canonical_toggle_and_save(case):
