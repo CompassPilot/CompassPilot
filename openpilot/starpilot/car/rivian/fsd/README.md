@@ -33,21 +33,44 @@ scp big_driving_parallax_tinygrad.pkl comma:/data/media/0/rivian-fsd/
 scp parallax_v4.npz parallax_v4.json comma:/data/media/0/rivian-fsd/head/     # optional: an R1T-trained head
 ```
 
-How it runs. StarPilot's modeld uses a legacy tinygrad that cannot load comma's graph, so the graph runs in a process of
-its own (`parallax_big.py`) with the main `tinygrad_repo`; that process owns the Chestnut. modeld keeps running its normal
-small model on the comma's GPU every frame, and the head's command replaces `modelV2.action` only on frames where the
-head has a fresh, finite command (`parallax_drive.py`). Each frame's state goes out on `laneChangeAssistWire`
-(`parallax_wire.py`), so controlsd, plannerd and selfdrived know which frames the head drives.
+How it runs. The tapped Big is modeld's driving model while Parallax runs, with the small model standing by, the way
+StarPilot runs its own Chestnut model. StarPilot's modeld uses a legacy tinygrad that cannot load comma's graph, so the
+graph runs in a process of its own (`parallax_big.py`) with the main `tinygrad_repo`; that process owns the Chestnut and
+modeld waits for its row each frame as it would for a model's output.
 
-While the head drives (`parallax_controls.py`): Lane Guard, the signalled-turn follow, lane centering, Turn Unlock,
-highway smoothing, the lane-change rate limit and the crawl-speed filter do not act on its curvature; the curvature
-limits, the carcontroller's limits and the panda's do. The planner keeps the radar lead MPC, the set speed and every other
-candidate and takes the lowest, so the head can only ask for less acceleration than they allow.
+| phase | who drives | what happens |
+| --- | --- | --- |
+| load (26-42 s) | the small model | the Big process loads: an ordinary process on core 6 |
+| first frames (6.6 s) | the small model | every frame also goes to Big, unwaited, until it has answered 128 (its history) |
+| Big drives | the tapped Big | modeld stops running the small model (it stands by with an empty history). The Big process is moved to core 7, realtime priority 55, one above modeld. `modelV2` (lane lines, leads, pose, plan, `big`) is built from Big's own outputs (`parallax_stock.py`); `modelV2.action` is the head's command once the head has one (1.5 s), else Big's own action, which StarPilot treats like any model's |
+| off | the small model | for the rest of the drive, after modeld's own "big model failed, fall back to small" (selfdrived: "Big Model Failed") |
 
-Whenever something is missing or fails (load, a late or non-finite answer, an exception, missing inputs) the normal
-model's action is published for that frame; three failures within a minute, or a dead Big process, switch the head off
-for the rest of the drive. The constants are at the top of `parallax_drive.py`; `REAR_AXLE_COMPENSATION` is in
-`parallax_controls.py`.
+Each frame's state goes out on `laneChangeAssistWire` (`parallax_wire.py`), so controlsd, plannerd and selfdrived know
+which frames the head drives. While it does (`parallax_controls.py`): Lane Guard, the signalled-turn follow, lane
+centering, Turn Unlock, highway smoothing, the lane-change rate limit and the crawl-speed filter do not act on its
+curvature; the curvature limits, the carcontroller's limits and the panda's do. The planner keeps the radar lead MPC, the
+set speed and every other candidate and takes the lowest, so the head can only ask for less acceleration than they allow.
+On every other frame all of them act as always, on Big's action as on any model's. Big gets lane changes only as its
+desire, so StarPilot's navigation turn desire and the Rivian turn pulse do not reach the model while Big drives.
+
+What ends Parallax for the drive (`parallax_drive.py`, the constants are at its top): the Big process dead or hung (no
+row 150 ms after a frame), stock outputs that are not finite, more than 10 of the last 100 rows later than 45 ms, a second
+camera frame dropped within 6.5 s, the head failing 3 times within a minute, or Big not able to take over at all (the
+realtime placement refused, an output layout modeld cannot parse, no in-place reset for the small model). A head that
+only has no command (warm-up, missing inputs, one failure) costs nothing but its command: Big's own action is published.
+
+Where the Big process runs can be changed for a trial without a rebuild, in
+`/data/media/0/rivian-fsd/placement.json`: `core`, `realtime`, `nice` for the time Big drives (default
+`{"core": 7, "realtime": 55}`), `load_core`, `load_nice` for the load (default core 6). Realtime is only ever accepted
+on core 7, priority 1-55, and never for the load; another core needs `"realtime": 0`. A file that asks for anything else
+is refused as a whole. The process is made realtime only when the kernel holds a limit of 100 ms on unbroken realtime
+CPU time for it (`RLIMIT_RTTIME`, set by the process itself): a Big thread that stopped blocking is ended by the kernel
+instead of keeping modeld off its core.
+
+Not mirrored from the Chestnut model path: `ChestnutLoading` (it blocks engaging, and the small model drives during
+the load), `ChestnutActive` (only modeld's fallback writes it), `chestnutGpuState` (the GPU's temperatures: modeld does
+not hold the GPU here), and the load receipt (retired while Big drives, as at a Jetlink hand-over: Big is no catalog
+model). Until Big drives, the UI's Chestnut icon shows what it shows for a small model beside a plugged Chestnut.
 
 Tests (run on a Mac; no GPU, no device):
 
@@ -55,7 +78,8 @@ Tests (run on a Mac; no GPU, no device):
 python -m pytest openpilot/starpilot/car/rivian/tests/test_parallax_*.py
 ```
 
-`test_parallax_replay.py` needs the recorded feature rows (`RIVIAN_FSD_DATA`, default
-`/Users/anthonyorta/rivian-fsd-data`) and skips without them. Loading the graph on the comma, the frame timing and real
-camera input are only tested on the device: `rivian-fsd-train/device/loadtest_parallax.py` runs the same loader and the
-same process.
+`test_parallax_lifecycle.py` runs whole drives through modeld's hooks with the real client and a real Big process (a
+stand-in for the graph). `test_parallax_stock.py` and `test_parallax_replay.py` need the recorded feature rows
+(`RIVIAN_FSD_DATA`, default `/Users/anthonyorta/rivian-fsd-data`) and skip without them. Loading the graph on the comma,
+the scheduling, the frame timing and real camera input are only tested on the device:
+`rivian-fsd-train/device/loadtest_parallax.py` runs the same loader and the same process.

@@ -152,7 +152,7 @@ DESCRIPTIONS = {
   'RivianLaneGuard': 'Steers the Rivian back when its body gets within 0.25 m of a lane line or road edge, and leaves it alone otherwise.',
   'RivianEnhancedTurns': 'Starts signalled low-speed turns on the Rivian a little later and wider, to keep the rear wheels off the inside curb.',
   'RivianNavTurnPrompts': 'Chimes and asks you to signal before each turn, exit or fork on a StarPilot route; your blinker confirms the turn.',
-  'RivianParallaxDrive': "Experimental: comma's Parallax head steers and sets the acceleration on the R1T from the big driving model on the Chestnut; the normal model drives whenever it cannot.",
+  'RivianParallaxDrive': "Experimental: comma's Parallax head steers and sets the acceleration on the R1T from the big driving model on the Chestnut. That model drives itself while the head has no command; the normal model drives until it is loaded and after a failure.",
   'RivianNavSync': "Follows the Rivian's own navigation: the next stop of a route started on the Rivian's screen becomes the StarPilot navigation destination.",
   'AOLBrakeBehavior': 'Chooses whether Rivian Always On Lateral keeps steering or disengages while you brake.',
   'AOLStartupBehavior': 'Chooses whether Rivian Always On Lateral arms on entering Drive or waits for an engagement or the half-up stalk.',
