@@ -44,6 +44,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"RivianEnhancedTurns", {PERSISTENT, BOOL, "0"}},
     {"RivianNavTurnPrompts", {PERSISTENT, BOOL, "0"}},
     {"RivianParallaxDrive", {PERSISTENT, BOOL, "0"}},
+    {"RivianNavSync", {PERSISTENT, BOOL, "0"}},
     {"AOLBrakeBehavior", {PERSISTENT, INT, "1"}},
     {"AOLStartupBehavior", {PERSISTENT, INT, "0"}},
     {"DeveloperUI", {PERSISTENT, BOOL, "0"}},
