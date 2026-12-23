@@ -669,7 +669,7 @@ export const NavigationPage = {
           </div>
           <section v-if="data?.destination" class="gx-card gx-navigation__section gx-navigation__destination gx-card--flush-header" :class="{'gx-navigation--stale':stale}">
             <div class="gx-navigation__heading">
-              <div><h3 class="gx-navigation__summary-title"><span translate="no">{{ data.destination.name }}</span></h3><p v-if="data.destination.address" class="gx-note"><span translate="no">{{ data.destination.address }}</span></p></div>
+              <div><h3 class="gx-navigation__summary-title"><span translate="no">{{ data.destination.name }}</span></h3><p v-if="data.destination.address" class="gx-note"><span translate="no">{{ data.destination.address }}</span></p><p v-if="data.destination.source === 'rivian'" class="gx-note"><i class="bi bi-signpost-2" aria-hidden="true"></i> From the Rivian's navigation</p></div>
               <button type="button" class="gx-navigation__icon gx-navigation__save" :class="{'gx-navigation__save--on':destinationSaved}" :aria-pressed="!!destinationSaved"
                 :aria-label="destinationSaved ? 'Change saved place category' : 'Save this place'" :aria-expanded="favoritePicker === favoriteKey(data.destination)" :disabled="!controlsAvailable" @click="openFavorite(data.destination)">
                 <i class="bi" :class="destinationSaved ? 'bi-star-fill' : 'bi-star'" aria-hidden="true"></i></button>

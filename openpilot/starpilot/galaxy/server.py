@@ -110,7 +110,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                 replay_client=None, replay_root=None,
                 spotify_setup=None, companion=None, phone_location=None, reverse_proxy=None, local_hostnames=None, sound_preview=None,
                 live_camera=None, replay_channel=None, phone_navigation=None,
-                phone_notifications=None):
+                phone_notifications=None, rivian_nav=None):
   from openpilot.starpilot.galaxy.local_hostnames import LocalHostnames
   hostname_source = local_hostnames if local_hostnames is not None else LocalHostnames(clock=clock)
   from openpilot.starpilot.galaxy.companion import CompanionRegistry, APK_PATH
@@ -319,6 +319,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
   flm_backup_gateway = None
   vehicle_gateway = vehicle_selection
   toyota_source = toyota_tools
+  rivian_source = rivian_nav
   model_source = models
   model_manager_source = model_manager
   plot_source = plots
@@ -637,6 +638,17 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         toyota_source = ToyotaTools(params, context_source(params))
         server.toyota_tools_source = toyota_source
       return toyota_source
+
+  def rivian_owner():
+    nonlocal rivian_source
+    with settings_lock:
+      if rivian_source is None:
+        from openpilot.common.params import Params
+        from openpilot.starpilot.galaxy.rivian_nav import RivianNav
+        params = Params()
+        rivian_source = RivianNav(params, context_source(params), routing=lambda: navigation_owner().read_routing())
+        server.rivian_nav_source = rivian_source
+      return rivian_source
 
   def vehicle_choices():
     nonlocal vehicle_gateway
@@ -1423,6 +1435,20 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(503, {'error': 'Toyota settings are unavailable'})
         else:
           self.json(200, result) if self.settings_session() == identity else self.json(401, {'error': 'Sign in to Galaxy'})
+      elif path == '/api/rivian-nav':
+        # Follow Rivian Navigation: who is signed in and what the bridge is doing. Never the session token.
+        if not self.require_session():
+          return
+        identity = self.settings_session()
+        if identity is None:
+          self.json(401, {'error': 'Sign in to Galaxy'})
+          return
+        try:
+          result = rivian_owner().page(*identity, direct_local=not getattr(self.server, 'remote_transport', False) and self.direct_local())
+        except Exception:
+          self.json(503, {'error': 'Rivian navigation status is unavailable'})
+        else:
+          self.json(200, result) if self.settings_session() == identity else self.json(401, {'error': 'Sign in to Galaxy'})
       elif path == '/api/vehicle-selection':
         if not self.require_session():
           return
@@ -1955,12 +1981,12 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                       '/api/crash-reports/delete',
                       '/api/navigation/search', '/api/navigation/action', '/api/navigation/phone-trip', '/api/navigation/offline',
                       '/api/drive-state/action',
-                      '/api/toyota-tools/action', '/api/vehicle-selection/preview', '/api/vehicle-selection/confirm'):
+                      '/api/toyota-tools/action', '/api/rivian-nav/action', '/api/vehicle-selection/preview', '/api/vehicle-selection/confirm'):
         self.json(405, {'error': 'Method unavailable'})
         return
       if (path.startswith(('/api/companion/', '/api/replay/', '/api/recordings/', '/api/connect/', '/api/cameras/', '/api/settings/', '/api/maps/',
                            '/api/bluetooth/', '/api/logs/',
-                           '/api/starport/', '/api/spotify/', '/api/controllers/', '/api/vehicle-selection/', '/api/toyota-tools/',
+                           '/api/starport/', '/api/spotify/', '/api/controllers/', '/api/vehicle-selection/', '/api/toyota-tools/', '/api/rivian-nav/',
                            '/api/models/', '/api/ui/', '/api/favorites/', '/api/sounds/', '/api/software/',
                            '/api/drives/', '/api/navigation/', '/api/drive-state/', '/api/sentry/', '/api/crash-reports/')) and
           not self.require_session()):
@@ -3241,6 +3267,29 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         else:
           self.json(200, result) if self.settings_session() == identity else self.json(401, {'error': 'Sign in to Galaxy'})
         return
+      if path == '/api/rivian-nav/action':
+        # Rivian sign-in for Follow Rivian Navigation. The body can hold the Rivian password or 2FA code: it is
+        # never logged, and every failure answers with fixed text so nothing typed is sent back.
+        from openpilot.starpilot.galaxy.rivian_nav import RivianNavRefused
+        identity = self.settings_session()
+        if identity is None:
+          self.json(401, {'error': 'Sign in to Galaxy'})
+          return
+        try:
+          result = rivian_owner().action(payload, *identity,
+                                         direct_local=not getattr(self.server, 'remote_transport', False) and self.direct_local(),
+                                         session_valid=lambda: self.settings_session() == identity)
+        except ValueError:
+          self.json(400, {'error': 'Invalid Rivian request'})
+        except PermissionError as error:
+          self.json(403, {'error': str(error), 'code': 'local_only'})
+        except RivianNavRefused as error:
+          self.json(409, {'error': str(error)})
+        except Exception:
+          self.json(503, {'error': 'Rivian sign-in is unavailable. Try again shortly.'})
+        else:
+          self.json(200, result) if self.settings_session() == identity else self.json(401, {'error': 'Sign in to Galaxy'})
+        return
       if path.startswith('/api/vehicle-selection/'):
         identity = self.settings_session()
         if identity is None:
@@ -3694,6 +3743,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
     server.settings_source = settings_gateway
   if toyota_source is not None:
     server.toyota_tools_source = toyota_source
+  if rivian_source is not None:
+    server.rivian_nav_source = rivian_source
   if bluetooth_source is not None:
     server.bluetooth_source = bluetooth_source
   if starport_setup_source is not None:

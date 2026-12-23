@@ -6,6 +6,7 @@ import { reactive } from "../vendor/vue/vue.esm-browser.js"
 import { SettingsPage } from "./settings.js"
 import { GalaxySelect } from "./galaxy-select.js"
 import { ToyotaToolsPage } from "./toyota-tools.js"
+import { RivianNavPage } from "./rivian-nav.js"
 import { beginSave, finishSave } from "./save-feedback.js"
 
 export function validVehiclePage(data) {
@@ -166,7 +167,7 @@ export class VehicleSelectionFeed {
 }
 
 export const VehicleControlsPage = {
-  components: { ToyotaToolsPage, GxSaveDialog, GxState, GxNotice, SettingsPage, GalaxySelect },
+  components: { ToyotaToolsPage, RivianNavPage, GxSaveDialog, GxState, GxNotice, SettingsPage, GalaxySelect },
   props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true } },
   setup(props) {
     const state = reactive({ status: "idle", data: null, pending: null, busy: false, error: "", query: "", make: "", manualSelectionOpen: false })
@@ -240,6 +241,7 @@ export const VehicleControlsPage = {
           </template>
         </div></article>
         <ToyotaToolsPage :mode="mode" :unauthorized="unauthorized" />
+        <RivianNavPage :mode="mode" :unauthorized="unauthorized" />
         <SettingsPage ref="vehicleSettings" :mode="mode" :unauthorized="unauthorized" initial-page="vehicle" title="Vehicle settings" :show-preferences="false" embedded />
         <GxSaveDialog v-if="state.pending" labelledby="gx-vehicle-controls-confirm-title" title="Confirm Vehicle Selection" :question="state.pending.question" @cancel="feed.cancel()" @save="feed.confirm()"><p>The choice takes effect after the next start.</p></GxSaveDialog>
       </template>
