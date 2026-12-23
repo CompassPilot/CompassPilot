@@ -6,7 +6,9 @@ the tapped Big drives with its own action, which is a model's action like any ot
 
 Lateral (controlsd.state_control). The head's curvature is its own complete steering request: comma's runtime gives it to
 the car with no second plan blended in and no smoother. So it goes from modelV2.action straight to the limits, and what
-StarPilot adds between the model's action and those limits for a model is left out:
+StarPilot adds between the model's action and those limits for a model is left out. The one filter it does get is in
+modeld, before modelV2: the R1T's crawl-speed filter (parallax_modeld.crawl_smoothed), which every model's action gets on
+this truck and without which the head's command made the wheel oscillate below 11 mph (route 000000a2):
 
   left out (they reshape the request, most of them toward the StarPilot model's path, which the head does not follow)
     Turn Unlock departure / resume curvature          openpilot/starpilot/lateral/turn_unlock.py
@@ -16,8 +18,8 @@ StarPilot adds between the model's action and those limits for a model is left o
     Rivian Lane Guard                                 openpilot/starpilot/car/rivian/lane_guard.py
     Rivian signalled-turn follow (TurnFollow)         openpilot/starpilot/car/rivian/signal_turn.py
     torque turn assist request                        LaC.turn_assist_maneuver
-    the crawl-speed smoothing time in the lateral delay (modeld does not filter the head's command)
   kept
+    the R1T crawl-speed filter on the command (in modeld) and its time in the lateral delay, as for any model
     a lateral maneuver plan (the test tool) still replaces the request
     clip_curvature: lateral jerk, lateral acceleration and maximum curvature
     the Rivian carcontroller's angle, rate and torque limits, and the panda's

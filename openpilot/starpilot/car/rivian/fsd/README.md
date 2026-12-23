@@ -47,8 +47,10 @@ modeld waits for its row each frame as it would for a model's output.
 
 Each frame's state goes out on `laneChangeAssistWire` (`parallax_wire.py`), so controlsd, plannerd and selfdrived know
 which frames the head drives. While it does (`parallax_controls.py`): Lane Guard, the signalled-turn follow, lane
-centering, Turn Unlock, highway smoothing, the lane-change rate limit and the crawl-speed filter do not act on its
-curvature; the curvature limits, the carcontroller's limits and the panda's do. The planner keeps the radar lead MPC, the
+centering, Turn Unlock, highway smoothing and the lane-change rate limit do not act on its curvature; the curvature
+limits, the carcontroller's limits and the panda's do, and so does the R1T's crawl-speed filter (0.4 s at 2 m/s and below,
+none from 8 m/s: `parallax_modeld.crawl_smoothed`, the filter every model's action gets on this truck; without it the
+head's command made the wheel oscillate below 11 mph). The planner keeps the radar lead MPC, the
 set speed and every other candidate and takes the lowest, so the head can only ask for less acceleration than they allow.
 On every other frame all of them act as always, on Big's action as on any model's. Big gets lane changes only as its
 desire, so StarPilot's navigation turn desire and the Rivian turn pulse do not reach the model while Big drives.

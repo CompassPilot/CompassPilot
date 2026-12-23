@@ -788,8 +788,7 @@ class Controls:
 
     from openpilot.starpilot.car.rivian.smoothing import maximum as rivian_smooth_maximum, seconds as rivian_smooth_seconds
     smooth_seconds = max(subaru_smooth_seconds(v_ego, control_maximum(self)),
-                         # modeld does not filter the Parallax head's command, so its filter time is not in the delay
-                         rivian_smooth_seconds(v_ego, rivian_smooth_maximum(self.CP) if parallax_k is None else 0.0))
+                         rivian_smooth_seconds(v_ego, rivian_smooth_maximum(self.CP)))
     lat_delay = (self.sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS + smooth_seconds +
                  kona_tau + getattr(self, "bolt_smoothing", 0.))
     if getattr(self, "volkswagen_smoothing", None) is not None:

@@ -92,10 +92,11 @@ def message(which, valid=True, **fields):
 
 
 class Loop:
-  def __init__(self, monkeypatch, *, big='FakeBig', prewarm=PREWARM, refuse=(), reset='own', standby=True):
+  def __init__(self, monkeypatch, *, big='FakeBig', prewarm=PREWARM, refuse=(), reset='own', standby=True, cp=None, v_ego=V_EGO):
     self.sched = Sched(monkeypatch, refuse=refuse)
     self.log = Log()
-    armed = pm.Armed(NS(longitudinalActuatorDelay=LONG_DELAY), pd.load_head(head_dir=Path('/nonexistent')), self.log)
+    self.v_ego = v_ego
+    armed = pm.Armed(cp or NS(longitudinalActuatorDelay=LONG_DELAY), pd.load_head(head_dir=Path('/nonexistent')), self.log)
     self.client = pb.BigClient('/nonexistent/model.pkl', 1344, 760, big=f'{TESTS}:{big}', power_wait=False, frame_size=FRAME)
     self.proc, self.pid = self.client.proc, self.client.pid
     self.rows = {}
@@ -137,7 +138,7 @@ class Loop:
     self.t += .05 * (1 + dropped)
     msgs = [message('driverMonitoringState', isRHD=False), message('lateralDelay', lateralDelay=LAT_DELAY), message('carControl', latActive=True)]
     if self.car['carState']:
-      msgs.append(message('carState', vEgo=V_EGO))
+      msgs.append(message('carState', vEgo=self.v_ego))
     if self.car['controlsState']:
       msgs.append(message('controlsState', curvature=curvature))
     self.sm.update_msgs(self.t, msgs)
@@ -315,6 +316,33 @@ def test_a_drive_from_the_load_to_the_head_driving(loop):
   back = drive.until(lambda r: r.status.drives)
   assert back.frame_id == failed.frame_id + WARMUP + 1 and drive.fallbacks == [] and drive.sched.calls == []
   assert drive.proc.poll() is None and drive.small_model.runs == len(loading) and drive.receipts == [(None, 'chestnut', None)]
+
+
+def test_on_the_r1t_at_walking_pace_the_heads_command_is_published_through_the_crawl_filter(loop):
+  from opendbc.car.rivian.values import RivianFlags
+  from openpilot.starpilot.car.rivian import smoothing
+  r1t = NS(longitudinalActuatorDelay=LONG_DELAY, brand='rivian', flags=int(RivianFlags.ANGLE_HARNESS))
+  drive = loop(cp=r1t, v_ego=1.5)
+  assert drive.parallax.crawl_maximum == smoothing.RIVIAN_LAT_SMOOTH_MAX == .4
+  first = drive.to_head()
+  alpha = 1 - math.exp(-.05 / .4)
+  previous = drive.records[-2].action[0]                              # Big's own action, published the frame before
+  assert not drive.records[-2].status.drives and previous == drive.records[-2].own[0]
+  frames = [first] + [drive.frame(curvature=.001 * (i % 5)) for i in range(40)]
+  moved = 0
+  for r in frames:
+    assert r.status.drives and r.big and r.raised is None
+    head = r.status.head_curvature                                     # the status keeps the head's own command
+    want = alpha * head + (1 - alpha) * previous
+    assert r.action[0] == pytest.approx(want, rel=1e-6, abs=1e-9)
+    assert r.action[1:] == (r.status.head_acceleration, r.status.head_should_stop)   # the rest of the command as it is
+    moved += abs(r.action[0] - head) > 1e-7
+    previous = r.action[0]
+  assert moved >= 1                                                    # the filter acted: not the head's command as it was
+  # the same drive at 20 mph: the head's command as it is (the drive test above, at 8.5 m/s)
+  fast = loop(cp=r1t)
+  ahead = fast.to_head()
+  assert ahead.action == (ahead.status.head_curvature, ahead.status.head_acceleration, ahead.status.head_should_stop)
 
 
 def test_big_gets_lane_changes_only_and_comma_action_times(loop):

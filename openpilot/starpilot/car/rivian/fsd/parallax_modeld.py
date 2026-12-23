@@ -22,6 +22,7 @@ import numpy as np
 from openpilot.starpilot.car.rivian.fsd import parallax_gate
 from openpilot.starpilot.car.rivian.fsd.parallax_drive import DRIVE, Frame, ParallaxDrive, cut_side, load_head
 from openpilot.starpilot.car.rivian.fsd.parallax_wire import Reason
+from openpilot.starpilot.car.rivian.smoothing import maximum as crawl_smooth_maximum, seconds as crawl_smooth_seconds
 
 DT_MDL = 0.05
 # parallax-v3 modeld: LAT_SMOOTH_SECONDS = 0, LONG_SMOOTH_SECONDS = 0.3, plus the frame delay and half a frame
@@ -29,6 +30,23 @@ BIG_LAT_SMOOTH, BIG_LONG_SMOOTH = 0.0, 0.3
 LANE_CHANGE_DESIRES = (3, 4)   # log.Desire.laneChangeLeft, laneChangeRight
 DESIRE_LEN = 8
 CAMERA_SYNC_NS = 10_000_000
+
+
+def crawl_smoothed(curvature: float, previous: float | None, speed: float, maximum: float) -> float:
+  """The head's curvature through the R1T's crawl-speed filter, as modeld's filter_action gives any model's action.
+
+  starpilot/car/rivian/smoothing.py: a first-order filter from the curvature the frame before published, 0.4 s at 2 m/s
+  and below, fading to none at 8 m/s; not applied at a standstill (0.3 m/s and below). parallax-v3 sends the head's command
+  with no smoother, which its Model Y takes. On the R1T's angle steering the first drive the head steered (route 000000a2)
+  showed why StarPilot filters here: below 11 mph the head's command stepped 6 to 9 degrees of steering wheel from one
+  frame to the next and changed direction 4 to 6 times a second, the wheel followed 0.15 s behind and the head answered the
+  wheel's own motion (Big's own action on the same frames: under 2 degrees, under one change a second). Above 8 m/s the
+  head's command is published as it is."""
+  tau = crawl_smooth_seconds(speed, maximum)
+  if previous is None or not math.isfinite(previous) or not (tau > 0. and speed > .3):
+    return curvature
+  alpha = 1. - math.exp(-DT_MDL / tau)
+  return alpha * curvature + (1. - alpha) * previous
 
 
 def sources_current(sm) -> bool:
@@ -135,6 +153,8 @@ class ModeldParallax:
     self.strips = None
     self.cameras_match = False
     self.model_action = None
+    self.crawl_maximum = crawl_smooth_maximum(cp)   # 0.4 s on the R1T's angle harness: the car Parallax arms on
+    self.published_curvature: float | None = None   # modelV2.action.desiredCurvature of the frame before, whoever drove it
     self.big_model: BigModel | None = None
     self.receipt = None
     self.variant = None
@@ -235,18 +255,24 @@ class ModeldParallax:
 
   def publish(self, model_v2):
     """A frame modeld publishes: finish the head's frame and, when the head drives, put its command in modelV2.action
-    (which holds the driving model's own action: the small model's, or Big's while Big drives). Returns the
+    (which holds the driving model's own action: the small model's, or Big's while Big drives), its curvature through the
+    R1T's crawl-speed filter (crawl_smoothed) from the curvature the frame before published. Returns the
     parallax_wire.Status for this frame's laneChangeAssistWire payload."""
     action = model_v2.action
     self.model_action = (float(action.desiredCurvature), float(action.desiredAcceleration), bool(action.shouldStop))
+    previous, self.published_curvature = self.published_curvature, self.model_action[0]
     try:
       self.drive.finish()
-      status = self.drive.status(action)
+      status = self.drive.status(action)   # the head's own command, unfiltered, is what the status records
       command = self.drive.command()
       if command is not None:
-        action.desiredCurvature = float(command['desiredCurvature'])
+        frame = self.drive.frame
+        speed = max(0., float(frame.v_ego)) if frame is not None else 0.   # modeld's v_ego of this frame
+        curvature = crawl_smoothed(float(command['desiredCurvature']), previous, speed, self.crawl_maximum)
+        action.desiredCurvature = curvature
         action.desiredAcceleration = float(command['desiredAcceleration'])
         action.shouldStop = bool(command['shouldStop'])
+        self.published_curvature = curvature
       return status
     except Exception:
       self._failed('publish')
@@ -259,6 +285,7 @@ class ModeldParallax:
   def _restore(self, action) -> None:
     if self.model_action is not None:
       action.desiredCurvature, action.desiredAcceleration, action.shouldStop = self.model_action
+      self.published_curvature = self.model_action[0]
 
   def unpublished(self, model_v2) -> None:
     """The status could not be encoded: this frame carries the model's own action again."""
